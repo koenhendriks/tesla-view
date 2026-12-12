@@ -204,3 +204,7 @@ The Studio toggle switches back to Classic when disabled, preserving reflection 
 `fold_mirrors_on_lock` (default `true`) folds the 3D mirrors when the lock entity is locked and extends them when unlocked. This is a visual inference, not mirror telemetry or a separate vehicle command. Turn it off in the visual editor or YAML if Auto Fold is disabled in your car. Unknown lock state does not change mirror position.
 
 Supported packs map their mirror animations into the existing `closures.mirrors_fold` channel, with time zero extended and the animation endpoint folded. Packs without this mapping keep their original mirrors; there are no model-specific animation names in the card.
+
+### Touch controls
+
+On phones and other touch screens, tap a 3D hotspot twice within 650 ms to perform its action. The first tap shows “Tap again” with the action; swipes, scrolling, long presses, and cancelled gestures do not activate it. Mouse clicks on desktop still act immediately. This applies to the 3D hotspots, not separate Home Assistant dashboard buttons.
