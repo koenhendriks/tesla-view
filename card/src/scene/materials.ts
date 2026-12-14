@@ -53,6 +53,7 @@ export class MaterialFactory {
       });
       const ao = desc.params?.ao || desc.ao_texture;
       if (ao) { pm.aoMap = T.packed(ao, 2, 0, 0); pm.aoMapIntensity = 1.0; }
+      pm.userData.isPaint = true;
       m = pm;
     } else if (desc.kind === 'tinted_glass') {
       // glass_skybox.shader: ALBEDO=color.rgb, ALPHA=color.a, METALLIC, ROUGHNESS, SPECULAR

@@ -78,6 +78,7 @@ device_id: <your Tesla Fleet vehicle device>   # entities are auto-mapped from t
 model: bayberry        # a model id from your pack (see the editor); default: the pack's default model
 trim: premium          # premium | performance (when the model has a performance variant)
 paint: Quicksilver     # paint name from the pack; default: the app's fallback paint
+wrap: /local/wrap.png  # optional custom wrap image URL (overrides paint color)
 interior: white        # interior swatch name from the pack (model.interiors); default: baked interior
 wheels: Crossflow19    # API wheel name from the pack; default: the model's default wheel
 plate: eu              # eu | us

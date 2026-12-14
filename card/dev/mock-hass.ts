@@ -74,7 +74,7 @@ function renderToggles() {
 
 const params = new URLSearchParams(location.search);
 const look: any = {};
-for (const k of ['model', 'paint', 'interior', 'wheels', 'trim', 'plate', 'camera', 'seats', 'cable']) if (params.get(k)) look[k] = params.get(k);
+for (const k of ['model', 'paint', 'wrap', 'interior', 'wheels', 'trim', 'plate', 'camera', 'seats', 'cable']) if (params.get(k)) look[k] = params.get(k);
 const configs: any[] = [
   { type: 'custom:tesla-view-card', device_id: DEVICE, entities: { headlights: 'binary_sensor.ble_headlights' }, ...look },
 ];

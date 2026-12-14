@@ -101,7 +101,12 @@ async function loadTscnMeshes(
       }
       o.name = v.name || name;
       const meshes: THREE.Mesh[] = [];
-      o.traverse(c => { if ((c as THREE.Mesh).isMesh) meshes.push(c as THREE.Mesh); });
+      o.traverse(c => {
+        if ((c as THREE.Mesh).isMesh) {
+          if (v.mesh) c.userData.isObj = true;
+          meshes.push(c as THREE.Mesh);
+        }
+      });
       for (const [slot, key] of Object.entries(v.materials || {})) {
         const desc = ov.materials[key]; const mesh = meshes[+slot] || meshes[0];
         if (mesh && desc) {
@@ -181,7 +186,7 @@ interface Player { t: number; dir: number; json: AnimJson }
 export interface LoadOptions {
   manifest: PackManifest; modelId: string; base: string; factory: MaterialFactory;
   performance?: boolean; rhd?: boolean; plate?: 'eu' | 'us'; seats7?: boolean; wheels?: string | null; cable?: string;
-  interior?: string | null; gamma?: boolean;
+  interior?: string | null; wrap?: string | null; gamma?: boolean;
 }
 
 interface InteriorMatRecord {
@@ -190,6 +195,12 @@ interface InteriorMatRecord {
   origColor: THREE.Color;
   origMetalness: number;
   origRoughness: number;
+  origMap: THREE.Texture | null;
+}
+
+interface MatMapRecord {
+  mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial;
+  origColor: THREE.Color;
   origMap: THREE.Texture | null;
 }
 
@@ -204,6 +215,9 @@ export class Vehicle {
   wheelName: string | null = null;
   climate?: ClimateController;
   private interiorMats: InteriorMatRecord[] = [];
+  private paintMats: MatMapRecord[] = [];
+  private wrapTex?: THREE.Texture;
+  private wrapToken = 0;
   private players: Record<string, Player> = {};
   private lightState: Record<string, boolean> = {};
   private flash?: { until: number; timer: any };
@@ -212,7 +226,7 @@ export class Vehicle {
   private cableDef: CableDef | null;
 
   constructor(public readonly def: ModelDef, public readonly manifest: PackManifest, public readonly base: string,
-              public readonly factory: MaterialFactory, opts: LoadOptions) {
+              public readonly factory: MaterialFactory, private readonly opts: LoadOptions) {
     this.lights = opts.plate === 'eu' && def.lights_eu ? def.lights_eu : def.lights;
     this.cableDef = resolveCable(manifest, opts.cable, opts.plate);
   }
@@ -246,7 +260,9 @@ export class Vehicle {
     }
     if (!hasPlateVariant) { v.setVisible(['Plate_EU'], opts.plate !== 'us'); v.setVisible(['Plate_US'], opts.plate === 'us'); }
     v.collectInteriors();
+    v.collectPaintMaterials();
     if (opts.interior) v.setInterior(opts.interior);
+    if (opts.wrap) v.setWrap(opts.wrap);
     v.climate = new ClimateController(opts.manifest.climate, def.climate, opts.factory.textures, opts.gamma ?? true, v.root);
     v.buildMarkers();
     await Promise.all([v.loadWheels(opts.wheels), v.loadBrakes(!!opts.performance), v.loadAnimations()]);
@@ -335,6 +351,61 @@ export class Vehicle {
       }
       item.mat.needsUpdate = true;
     }
+  }
+
+  private collectPaintMaterials() {
+    const seen = new Set<THREE.Material>();
+    this.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || seen.has(m)) continue;
+        const gd = (m.userData as any)?.godot || {};
+        const name = m.name || '';
+        const isPaint = !!(m.userData as any)?.isPaint || gd.kind === 'car_paint' || /^Paint(?:Skybox|_Rough|_Fade|$|_)/i.test(name);
+        if (!isPaint || !('color' in m)) continue;
+        seen.add(m);
+        const mm = m as MatMapRecord['mat'];
+        this.paintMats.push({ mat: mm, origColor: mm.color.clone(), origMap: mm.map || null });
+      }
+    });
+  }
+
+  /** Apply a custom wrap texture URL (or restore the configured paint color when cleared). */
+  setWrap(url?: string | null, onLoad?: () => void) {
+    const tok = ++this.wrapToken;
+    if (this.wrapTex) { this.wrapTex.dispose(); this.wrapTex = undefined; }
+    if (!url) {
+      for (const item of this.paintMats) {
+        item.mat.map = item.origMap;
+        item.mat.color.copy(item.origColor);
+        item.mat.needsUpdate = true;
+      }
+      return;
+    }
+    new THREE.TextureLoader().load(url, (tex) => {
+      if (tok !== this.wrapToken) { tex.dispose(); return; }
+      let hasUv1 = false;
+      this.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry?.attributes?.uv1) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        if (mats.some(m => this.paintMats.some(p => p.mat === m))) hasUv1 = true;
+      });
+      tex.flipY = false;
+      tex.channel = hasUv1 ? 1 : 0;
+      tex.colorSpace = (this.opts.gamma ?? true) ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      this.wrapTex = tex;
+      for (const item of this.paintMats) {
+        item.mat.map = tex;
+        // Studio env_energy (~4) + LightProbe amplify diffuse by ~4-5x; scale albedo like the paint table so wraps don't clip.
+        item.mat.color.setScalar(0.18);
+        item.mat.needsUpdate = true;
+      }
+      onLoad?.();
+    }, undefined, (err) => console.warn(`tesla-view-card: wrap "${url}" failed to load`, err));
   }
 
   /** Marker nodes → anchors. The app's own tap targets (kind "marker") win over the root locators. */
@@ -509,6 +580,7 @@ export class Vehicle {
 
   dispose() {
     this.climate?.dispose();
+    this.wrapTex?.dispose();
     this.root?.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
   }
 }
