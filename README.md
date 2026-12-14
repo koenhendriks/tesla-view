@@ -85,7 +85,7 @@ plate: eu              # eu | us
 seats: 5               # 5 | 7 (when the model has a 7-seat variant)
 cable: auto            # auto | CCS | EU | US … (charge cable model)
 rhd: false             # right-hand drive interior
-theme: auto            # auto (follows HA dark mode) | dark | light
+theme: auto            # auto (follows HA dark mode) | dark | light | transparent
 camera: parked         # parked | top_down | charging | drive | climate (presets from the pack) | free
 aspect_ratio: "16:9"   # or height: 360
 hotspots: true

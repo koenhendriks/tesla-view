@@ -97,7 +97,7 @@ export class TeslaViewCardEditor extends LitElement {
       if (entry.variants.includes('plate_eu') && entry.variants.includes('plate_us')) look.push({ name: 'plate', selector: plain(['eu', 'us']) });
       if (entry.variants.includes('seats_7')) look.push({ name: 'seats', selector: sel([{ value: '5', label: '5' }, { value: '7', label: '7' }]) });
       if (m && Object.keys(m.cables || {}).length > 1) look.push({ name: 'cable', selector: plain(['auto', ...Object.keys(m.cables)]) });
-      look.push({ name: 'theme', selector: plain(['auto', 'dark', 'light']) });
+      look.push({ name: 'theme', selector: plain(['auto', 'dark', 'light', 'transparent']) });
       look.push({ name: 'camera', selector: plain([...Object.keys(m?.environment?.presets || { parked: 1, top_down: 1 }), 'free']) });
       look.push({ name: 'aspect_ratio', selector: { text: {} } });
     }

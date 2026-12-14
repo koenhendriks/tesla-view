@@ -112,7 +112,7 @@ export class TeslaViewCard extends LitElement {
   // ---------- lifecycle ----------
   protected firstUpdated() {
     const canvas = this.renderRoot.querySelector('canvas') as HTMLCanvasElement;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'low-power' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;      // GLES2: framebuffer written as-is
@@ -169,9 +169,16 @@ export class TeslaViewCard extends LitElement {
   }
   private applyTheme() {
     const t = this.config?.theme || 'auto';
-    const dark = t === 'dark' ? true : t === 'light' ? false : (this._hass?.themes?.darkMode ?? true);
-    const bg = this.manifest?.environment?.bg || { dark: '#161718', light: '#F7F7F7' };
-    this.scene.background = new THREE.Color(dark ? bg.dark : bg.light); this.wake(50);
+    if (t === 'transparent') {
+      this.scene.background = null;
+      this.renderer?.setClearColor(0x000000, 0);
+    } else {
+      const dark = t === 'dark' ? true : t === 'light' ? false : (this._hass?.themes?.darkMode ?? true);
+      const bg = this.manifest?.environment?.bg || { dark: '#161718', light: '#F7F7F7' };
+      this.scene.background = new THREE.Color(dark ? bg.dark : bg.light);
+      this.renderer?.setClearColor(this.scene.background, 1);
+    }
+    this.wake(50);
   }
   private async setupEnvironment(env: PackEnvironment, base: string) {
     if (!this.renderer || !env.panorama || this.envBase === base) return;

@@ -44,7 +44,7 @@ export interface CardConfig {
   seats?: 5 | 7;
   cable?: string;                 // auto | CCS | EU | US …
   rhd?: boolean;
-  theme?: 'auto' | 'dark' | 'light';
+  theme?: 'auto' | 'dark' | 'light' | 'transparent';
   camera?: string;                // preset name from the pack (parked, top_down, charging, …) or "free"
   aspect_ratio?: string;          // e.g. "16:9"
   height?: number;                // px, overrides aspect_ratio
