@@ -17,6 +17,8 @@ export interface PackIndex {
 export interface LightGroup { on: string[]; off?: string[] }
 export interface Marker { name: string; node: string; parent: string | null; position: number[]; kind: 'marker' | 'locator' | string }
 export interface Variant { show: string[]; hide: string[] }
+export interface InteriorSwatch { albedo: number[]; metallic?: number; roughness?: number }
+export interface InteriorDef extends InteriorSwatch { seats?: InteriorSwatch; decor?: InteriorSwatch }
 export interface ModelClimateDef { airflow?: string[]; defrost_front?: string[]; defrost_rear?: string[]; roof_fade_materials?: string[] }
 export interface ModelDef {
   name: string; codename?: string; aliases?: string[]; kind: 'glb' | 'obj'; dir: string; glb: string | null; overrides: string; root?: string;
@@ -24,6 +26,7 @@ export interface ModelDef {
   show: string[]; hide: string[]; variants: Record<string, Variant | null>;
   lights: Record<string, LightGroup>; lights_eu?: Record<string, LightGroup> | null;
   climate?: ModelClimateDef;
+  interiors?: Record<string, InteriorDef>;
   pivots: { wheels: string[]; brakes: string[]; charge_port?: string | null; front?: string | null; rear?: string | null };
   markers: Marker[]; brakes: Record<string, { front?: string; rear?: string }>; brakes_default?: string | null;
   wheel_family?: string | null; default_wheel?: string | null; warnings?: string[];

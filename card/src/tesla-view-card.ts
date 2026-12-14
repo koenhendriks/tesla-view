@@ -80,7 +80,10 @@ export class TeslaViewCard extends LitElement {
     const prev = this.config;
     this.config = { ...DEFAULTS, ...config } as CardConfig;
     if (!prev || LOAD_KEYS.some(k => (prev as any)[k] !== (this.config as any)[k])) this.loadVehicle();
-    else if (prev.camera !== this.config.camera) { this.firstSync = true; this.applyPreset(); }
+    else {
+      if (prev.interior !== this.config.interior) { this.vehicle?.setInterior(this.config.interior); this.wake(200); }
+      if (prev.camera !== this.config.camera) { this.firstSync = true; this.applyPreset(); }
+    }
     if (this._hass) this.resolve();
     this.requestUpdate();
   }
@@ -201,10 +204,12 @@ export class TeslaViewCard extends LitElement {
       const textures = new TextureCache(gamma, base);
       const factory = new MaterialFactory(textures, paint, gamma, 1.0);
       const v = await Vehicle.load({
-        manifest, modelId: pick.id, base, factory, performance: this.config.trim === 'performance', rhd: !!this.config.rhd,
-        plate: this.config.plate, seats7: this.config.seats === 7, wheels: this.config.wheels, cable: this.config.cable, gamma,
+        manifest, modelId: pick.id, base, factory,
+        performance: this.config.trim === 'performance' || !!(this.config as any).performance,
+        rhd: !!this.config.rhd, plate: this.config.plate, seats7: this.config.seats === 7,
+        wheels: this.config.wheels, cable: this.config.cable, interior: this.config.interior, gamma,
       });
-      if (token !== this.loadToken) return;                        // superseded by a newer config
+      if (token !== this.loadToken) { v.dispose(); return; }                        // superseded by a newer config
       if (this.vehicle) { this.scene.remove(this.vehicle.root); this.vehicle.dispose(); this.factory?.dispose(); }
       this.hotspots?.dispose();
       this.manifest = manifest; this.base = base;

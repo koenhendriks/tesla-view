@@ -24,7 +24,7 @@ const CHANNEL_DOMAINS: Record<ChannelId, string[]> = {
 };
 
 const LABELS: Record<string, string> = {
-  device_id: 'Tesla Fleet device', model: 'Model', trim: 'Trim', paint: 'Paint', wheels: 'Wheels', plate: 'Plate', seats: 'Seats', cable: 'Charge cable',
+  device_id: 'Tesla Fleet device', model: 'Model', trim: 'Trim', paint: 'Paint', interior: 'Interior', wheels: 'Wheels', plate: 'Plate', seats: 'Seats', cable: 'Charge cable',
   theme: 'Theme', camera: 'Camera', aspect_ratio: 'Aspect ratio', rhd: 'Right-hand drive', hotspots: 'Show hotspots',
   frunk: 'Frunk', trunk: 'Trunk', charge_port: 'Charge port door', lock: 'Lock',
   door_fl: 'Front left door', door_fr: 'Front right door', door_rl: 'Rear left door', door_rr: 'Rear right door',
@@ -86,6 +86,11 @@ export class TeslaViewCardEditor extends LitElement {
       look.push({ name: 'model', selector: sel(Object.entries(idx.models).map(([id, mm]) => ({ value: id, label: mm.name }))) });
       if (entry.variants.includes('performance')) look.push({ name: 'trim', selector: plain(['premium', 'performance']) });
       if (m) look.push({ name: 'paint', selector: sel([{ value: '', label: 'Pack default' }, ...Object.keys(m.paints?.colors || {}).map(o => ({ value: o, label: o }))]) });
+      const interiors = Object.keys(m?.models?.[pick.id]?.interiors || {}).sort();
+      if (interiors.length) look.push({
+        name: 'interior',
+        selector: sel([{ value: '', label: 'Default (baked)' }, ...interiors.map(o => ({ value: o, label: o.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()) }))]),
+      });
       if (entry.wheels.length) look.push({ name: 'wheels', selector: plain(entry.wheels) });
       if (entry.variants.includes('plate_eu') && entry.variants.includes('plate_us')) look.push({ name: 'plate', selector: plain(['eu', 'us']) });
       if (entry.variants.includes('seats_7')) look.push({ name: 'seats', selector: sel([{ value: '5', label: '5' }, { value: '7', label: '7' }]) });
@@ -123,6 +128,7 @@ export class TeslaViewCardEditor extends LitElement {
     if (Object.keys(entities).length) value.entities = entities; else delete value.entities;
     if (!value.device_id) delete value.device_id;
     if (!value.paint) delete value.paint;
+    if (!value.interior) delete value.interior;
     if ((value as any).seats !== undefined) (value as any).seats = Number((value as any).seats) === 7 ? 7 : 5;
     this.config = value;
     this.loadManifest();

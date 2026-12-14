@@ -91,7 +91,9 @@ export class MaterialFactory {
         m = pm;
       }
       const mm = m as THREE.MeshBasicMaterial | THREE.MeshPhysicalMaterial;
-      if (P.albedo_texture) mm.map = T.texture(P.albedo_texture, { color: true });
+      const isInterior = /^Interior(?:$|_)/i.test(P.name || '') && !/^Interior_Fade/i.test(P.name || '');
+      const isBlackPlaceholder = !!P.albedo_texture && /(?:^|\/)Black\.png$/i.test(P.albedo_texture);
+      if (P.albedo_texture && !(isInterior && isBlackPlaceholder)) mm.map = T.texture(P.albedo_texture, { color: true });
       // Godot's flags_transparent with alpha 1 and no texture is only there so the app can fade the part: keep it opaque.
       if ((P.alpha ?? 1) < 1 || (P.transparent && P.albedo_texture)) {
         mm.transparent = true; mm.opacity = P.alpha ?? 1; mm.depthWrite = P.depth_draw_mode === 3 || P.depth_draw_mode === 1;
