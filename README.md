@@ -78,12 +78,14 @@ device_id: <your Tesla Fleet vehicle device>   # entities are auto-mapped from t
 model: bayberry        # a model id from your pack (see the editor); default: the pack's default model
 trim: premium          # premium | performance (when the model has a performance variant)
 paint: Quicksilver     # paint name from the pack; default: the app's fallback paint
+wrap: /local/wrap.png  # optional custom wrap image URL (overrides paint color)
+interior: white        # interior swatch name from the pack (model.interiors); default: baked interior
 wheels: Crossflow19    # API wheel name from the pack; default: the model's default wheel
 plate: eu              # eu | us
 seats: 5               # 5 | 7 (when the model has a 7-seat variant)
 cable: auto            # auto | CCS | EU | US … (charge cable model)
 rhd: false             # right-hand drive interior
-theme: auto            # auto (follows HA dark mode) | dark | light
+theme: auto            # auto (follows HA dark mode) | dark | light | transparent
 camera: parked         # parked | top_down | charging | drive | climate (presets from the pack) | free
 aspect_ratio: "16:9"   # or height: 360
 hotspots: true
@@ -109,6 +111,8 @@ entities:
   headlights: binary_sensor.ble_headlights   # no Fleet equivalent – optional
   drl: …
   flash_lights: button.model_y_flash_lights
+  climate: climate.model_y_climate           # off | heat_cool | cool | heat → cabin airflow
+  defrost: binary_sensor.model_y_defrost     # front + rear defrost
 states:                                       # what counts as "on" / which enum values mean what (YAML only)
   headlights: { on: ["on", "true", "1"] }
   charging: { charging: [charging, starting], complete: [complete], stopped: [stopped, no_power] }

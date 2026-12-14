@@ -18,9 +18,11 @@ const ENT: Record<string, { state: string; key: string; attributes?: any }> = {
   'binary_sensor.model_y_charge_cable': { state: 'off', key: 'charge_state_conn_charge_cable' },
   'sensor.model_y_charging':          { state: 'disconnected', key: 'charge_state_charging_state' },
   'button.model_y_flash_lights':      { state: 'unknown', key: 'flash_lights' },
+  'climate.model_y_climate':          { state: 'heat_cool', key: 'climate', attributes: { hvac_action: 'idle', preset_mode: 'off', current_temperature: 20, temperature: 21 } },
+  'binary_sensor.model_y_defrost':    { state: 'off', key: 'climate_state_defrosting' },
   'binary_sensor.ble_headlights':     { state: 'off', key: '' },      // not on the device – mapped via entities:
 };
-const CYCLES: Record<string, string[]> = { cover: ['closed', 'open'], lock: ['locked', 'unlocked'], binary_sensor: ['off', 'on'], sensor: ['disconnected', 'charging', 'complete', 'stopped'] };
+const CYCLES: Record<string, string[]> = { cover: ['closed', 'open'], lock: ['locked', 'unlocked'], binary_sensor: ['off', 'on'], sensor: ['disconnected', 'charging', 'complete', 'stopped'], climate: ['off', 'heat_cool'] };
 
 const states: Record<string, any> = {};
 const now = () => new Date().toISOString();
@@ -62,7 +64,7 @@ function renderToggles() {
   const t = document.getElementById('toggles')!; t.innerHTML = '';
   for (const id of Object.keys(ENT)) {
     const b = document.createElement('button'); const st = states[id].state;
-    b.textContent = `${id}  →  ${st}`; b.classList.toggle('on', ['open', 'on', 'unlocked', 'charging', 'complete', 'stopped'].includes(st));
+    b.textContent = `${id}  →  ${st}`; b.classList.toggle('on', ['open', 'on', 'unlocked', 'charging', 'complete', 'stopped', 'cool', 'heat', 'heat_cool'].includes(st));
     b.onclick = () => { const cyc = CYCLES[id.split('.')[0]] || ['off', 'on']; setState(id, cyc[(cyc.indexOf(st) + 1) % cyc.length]); };
     t.appendChild(b);
   }
@@ -72,7 +74,7 @@ function renderToggles() {
 
 const params = new URLSearchParams(location.search);
 const look: any = {};
-for (const k of ['model', 'paint', 'wheels', 'trim', 'plate', 'camera', 'seats', 'cable']) if (params.get(k)) look[k] = params.get(k);
+for (const k of ['model', 'paint', 'wrap', 'interior', 'wheels', 'trim', 'plate', 'camera', 'seats', 'cable']) if (params.get(k)) look[k] = params.get(k);
 const configs: any[] = [
   { type: 'custom:tesla-view-card', device_id: DEVICE, entities: { headlights: 'binary_sensor.ble_headlights' }, ...look },
 ];

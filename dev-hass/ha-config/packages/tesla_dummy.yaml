@@ -19,8 +19,14 @@ input_boolean:
   tesla_charge_cable: { name: "Dummy: charge cable plugged", icon: mdi:power-plug }
   tesla_headlights:   { name: "Dummy: headlights",           icon: mdi:car-light-high }
   tesla_drl:          { name: "Dummy: daytime running lights", icon: mdi:car-light-dimmed }
+  tesla_defrost:      { name: "Dummy: defrost",              icon: mdi:car-defrost-front }
 
 input_select:
+  tesla_climate_mode:
+    name: "Dummy: climate mode"
+    icon: mdi:air-conditioner
+    options: [off, cool, heat]
+    initial: off
   tesla_charging_state:
     name: "Dummy: charging state"
     icon: mdi:battery-charging
@@ -101,6 +107,7 @@ template:
       - { name: Model Y charge cable,           unique_id: dummy_model_y_charge_cable, device_class: plug, state: "{{ is_state('input_boolean.tesla_charge_cable', 'on') }}" }
       - { name: Model Y headlights,             unique_id: dummy_model_y_headlights, device_class: light, state: "{{ is_state('input_boolean.tesla_headlights', 'on') }}" }
       - { name: Model Y daytime running lights, unique_id: dummy_model_y_drl,        device_class: light, state: "{{ is_state('input_boolean.tesla_drl', 'on') }}" }
+      - { name: Model Y defrost,                unique_id: dummy_model_y_defrost,    state: "{{ is_state('input_boolean.tesla_defrost', 'on') }}" }
 
   - sensor:
       - name: Model Y charging

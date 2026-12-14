@@ -7,7 +7,7 @@ import { MaterialFactory } from './scene/materials';
 import { Vehicle } from './scene/vehicle';
 import { PackLoader, resolvePaint, type EnvPreset, type PackEnvironment, type PackIndex, type PackManifest } from './pack';
 import { createHotspots } from './hotspots';
-import { actionFor, readBool, readCharging, resolveEntities, runAction } from './ha/channels';
+import { actionFor, readBool, readCharging, readClimate, resolveEntities, runAction } from './ha/channels';
 import type { CardConfig, ChannelId, HomeAssistant, VehicleState } from './types';
 import './editor';
 
@@ -80,7 +80,11 @@ export class TeslaViewCard extends LitElement {
     const prev = this.config;
     this.config = { ...DEFAULTS, ...config } as CardConfig;
     if (!prev || LOAD_KEYS.some(k => (prev as any)[k] !== (this.config as any)[k])) this.loadVehicle();
-    else if (prev.camera !== this.config.camera) { this.firstSync = true; this.applyPreset(); }
+    else {
+      if (prev.interior !== this.config.interior) { this.vehicle?.setInterior(this.config.interior); this.wake(200); }
+      if (prev.wrap !== this.config.wrap) { this.vehicle?.setWrap(this.config.wrap, () => this.wake(200)); this.wake(200); }
+      if (prev.camera !== this.config.camera) { this.firstSync = true; this.applyPreset(); }
+    }
     if (this._hass) this.resolve();
     this.requestUpdate();
   }
@@ -108,7 +112,7 @@ export class TeslaViewCard extends LitElement {
   // ---------- lifecycle ----------
   protected firstUpdated() {
     const canvas = this.renderRoot.querySelector('canvas') as HTMLCanvasElement;
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'low-power' });
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, powerPreference: 'low-power' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.toneMapping = THREE.NoToneMapping;
     this.renderer.outputColorSpace = THREE.LinearSRGBColorSpace;      // GLES2: framebuffer written as-is
@@ -137,7 +141,13 @@ export class TeslaViewCard extends LitElement {
   private preset(): EnvPreset | undefined {
     const env = this.manifest?.environment; if (!env) return undefined;
     const name = this.config?.camera || 'parked';
-    return env.presets[name] || env.presets[env.fallback] || Object.values(env.presets)[0];
+    const basePreset = env.presets[name] || env.presets[env.fallback] || Object.values(env.presets)[0];
+    const camOverride = this.manifest?.camera_presets?.[name];
+    if (camOverride && basePreset) {
+      const cam = 'camera' in camOverride ? camOverride.camera : camOverride;
+      return { ...basePreset, camera: cam };
+    }
+    return basePreset;
   }
   private placeCamera() {
     if (this.config?.camera === 'free' && this.controls && this.camera.position.lengthSq() > 0.01 && !this.firstSync) return;
@@ -154,13 +164,21 @@ export class TeslaViewCard extends LitElement {
     this.scene.environmentIntensity = p.env_energy;
     this.scene.environmentRotation.set(...(p.sky_rot_deg.map(THREE.MathUtils.degToRad) as [number, number, number]), 'YXZ');
     if (this.probe) this.probe.intensity = p.env_energy * (p.amb_energy - 1);   // Godot: ambient = irradiance × bg_energy × ambient_energy
-    this.placeCamera(); this.wake(200);
+    this.vehicle?.climate?.setView(this.config?.camera === 'climate');
+    this.placeCamera(); this.wake(800);
   }
   private applyTheme() {
     const t = this.config?.theme || 'auto';
-    const dark = t === 'dark' ? true : t === 'light' ? false : (this._hass?.themes?.darkMode ?? true);
-    const bg = this.manifest?.environment?.bg || { dark: '#161718', light: '#F7F7F7' };
-    this.scene.background = new THREE.Color(dark ? bg.dark : bg.light); this.wake(50);
+    if (t === 'transparent') {
+      this.scene.background = null;
+      this.renderer?.setClearColor(0x000000, 0);
+    } else {
+      const dark = t === 'dark' ? true : t === 'light' ? false : (this._hass?.themes?.darkMode ?? true);
+      const bg = this.manifest?.environment?.bg || { dark: '#161718', light: '#F7F7F7' };
+      this.scene.background = new THREE.Color(dark ? bg.dark : bg.light);
+      this.renderer?.setClearColor(this.scene.background, 1);
+    }
+    this.wake(50);
   }
   private async setupEnvironment(env: PackEnvironment, base: string) {
     if (!this.renderer || !env.panorama || this.envBase === base) return;
@@ -194,14 +212,18 @@ export class TeslaViewCard extends LitElement {
       const textures = new TextureCache(gamma, base);
       const factory = new MaterialFactory(textures, paint, gamma, 1.0);
       const v = await Vehicle.load({
-        manifest, modelId: pick.id, base, factory, performance: this.config.trim === 'performance', rhd: !!this.config.rhd,
-        plate: this.config.plate, seats7: this.config.seats === 7, wheels: this.config.wheels, cable: this.config.cable,
+        manifest, modelId: pick.id, base, factory,
+        performance: this.config.trim === 'performance' || !!(this.config as any).performance,
+        rhd: !!this.config.rhd, plate: this.config.plate, seats7: this.config.seats === 7,
+        wheels: this.config.wheels, cable: this.config.cable, interior: this.config.interior,
+        wrap: this.config.wrap, gamma,
       });
-      if (token !== this.loadToken) return;                        // superseded by a newer config
+      if (token !== this.loadToken) { v.dispose(); return; }                        // superseded by a newer config
       if (this.vehicle) { this.scene.remove(this.vehicle.root); this.vehicle.dispose(); this.factory?.dispose(); }
       this.hotspots?.dispose();
       this.manifest = manifest; this.base = base;
       this.vehicle = v; this.factory = factory; this.scene.add(v.root);
+      if (this.config.wrap) v.setWrap(this.config.wrap, () => this.wake(200));
       this.firstSync = true; this.applyTheme(); this.applyPreset();
       if (this.config.hotspots !== false) this.buildHotspots();
       this.message = '';
@@ -238,9 +260,12 @@ export class TeslaViewCard extends LitElement {
   private readState(): Partial<VehicleState> {
     const s: any = {}; const cfg = this.config, H = this._hass.states;
     const ent = (ch: ChannelId) => this.entities[ch] ? H[this.entities[ch]!] : undefined;
-    for (const ch of ['frunk', 'trunk', 'charge_port', 'lock', 'door_fl', 'door_fr', 'door_rl', 'door_rr', 'window_fl', 'window_fr', 'window_rl', 'window_rr', 'charge_cable', 'headlights', 'drl'] as ChannelId[]) {
+    for (const ch of ['frunk', 'trunk', 'charge_port', 'lock', 'door_fl', 'door_fr', 'door_rl', 'door_rr', 'window_fl', 'window_fr', 'window_rl', 'window_rr', 'charge_cable', 'headlights', 'drl', 'defrost'] as ChannelId[]) {
       const b = readBool(ent(ch), ch, cfg); if (b !== undefined) s[ch] = b;
     }
+    const clim = readClimate(ent('climate'), cfg);
+    s.climate = clim.mode;
+    if (s.defrost === undefined && clim.defrost) s.defrost = true;
     s.charging = readCharging(ent('charging'), cfg);
     if (s.charge_cable === undefined && s.charging !== 'unknown') s.charge_cable = s.charging !== 'disconnected';
     return s;
@@ -266,6 +291,12 @@ export class TeslaViewCard extends LitElement {
     for (const ch of ['frunk', 'trunk', 'charge_port', 'door_fl', 'door_fr', 'door_rl', 'door_rr', 'window_fl', 'window_fr', 'window_rl', 'window_rr'] as const)
       if (s[ch] !== undefined) v.setClosure(ch, !!s[ch], animate);
     v.setLights({ drl: !!s.drl, headlights: !!s.headlights });
+    v.climate?.setState({
+      mode: s.climate || 'off',
+      defrostFront: !!s.defrost,
+      defrostRear: !!s.defrost,
+      climateView: this.config?.camera === 'climate',
+    });
     if (s.charge_cable !== undefined) { v.setCable(!!s.charge_cable, s.charging || 'unknown'); if (s.charge_cable) v.setClosure('charge_port', true, animate); }   // a plugged cable implies an open port
     this.wake(1500);
   }

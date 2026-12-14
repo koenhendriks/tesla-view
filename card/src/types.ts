@@ -19,9 +19,11 @@ export type ChannelId =
   | 'frunk' | 'trunk' | 'charge_port' | 'lock'
   | 'door_fl' | 'door_fr' | 'door_rl' | 'door_rr'
   | 'window_fl' | 'window_fr' | 'window_rl' | 'window_rr'
-  | 'charge_cable' | 'charging' | 'headlights' | 'drl' | 'flash_lights';
+  | 'charge_cable' | 'charging' | 'headlights' | 'drl' | 'flash_lights'
+  | 'climate' | 'defrost';
 
 export type ChargingState = 'charging' | 'complete' | 'stopped' | 'disconnected' | 'unknown';
+export type ClimateMode = 'off' | 'cold' | 'heat';
 
 export interface ActionConfig {
   action: string;                 // "domain.service"
@@ -35,12 +37,14 @@ export interface CardConfig {
   model?: string;                 // model id / alias / codename from the asset pack (default: the pack's default model)
   trim?: 'premium' | 'performance';
   paint?: string;                 // paint name from the pack
+  wrap?: string;                  // custom wrap image URL or /local/... path
+  interior?: string;              // interior swatch name from the pack (model.interiors)
   wheels?: string;                // API wheel name from the pack (e.g. Crossflow19)
   plate?: 'eu' | 'us';
   seats?: 5 | 7;
   cable?: string;                 // auto | CCS | EU | US …
   rhd?: boolean;
-  theme?: 'auto' | 'dark' | 'light';
+  theme?: 'auto' | 'dark' | 'light' | 'transparent';
   camera?: string;                // preset name from the pack (parked, top_down, charging, …) or "free"
   aspect_ratio?: string;          // e.g. "16:9"
   height?: number;                // px, overrides aspect_ratio
@@ -55,4 +59,5 @@ export interface VehicleState {
   door_fl: boolean; door_fr: boolean; door_rl: boolean; door_rr: boolean;
   window_fl: boolean; window_fr: boolean; window_rl: boolean; window_rr: boolean;
   charge_cable: boolean; charging: ChargingState; headlights: boolean; drl: boolean;
+  climate: ClimateMode; defrost: boolean;
 }

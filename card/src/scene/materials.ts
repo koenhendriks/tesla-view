@@ -53,6 +53,7 @@ export class MaterialFactory {
       });
       const ao = desc.params?.ao || desc.ao_texture;
       if (ao) { pm.aoMap = T.packed(ao, 2, 0, 0); pm.aoMapIntensity = 1.0; }
+      pm.userData.isPaint = true;
       m = pm;
     } else if (desc.kind === 'tinted_glass') {
       // glass_skybox.shader: ALBEDO=color.rgb, ALPHA=color.a, METALLIC, ROUGHNESS, SPECULAR
@@ -91,7 +92,9 @@ export class MaterialFactory {
         m = pm;
       }
       const mm = m as THREE.MeshBasicMaterial | THREE.MeshPhysicalMaterial;
-      if (P.albedo_texture) mm.map = T.texture(P.albedo_texture, { color: true });
+      const isInterior = /^Interior(?:$|_)/i.test(P.name || '') && !/^Interior_Fade/i.test(P.name || '');
+      const isBlackPlaceholder = !!P.albedo_texture && /(?:^|\/)Black\.png$/i.test(P.albedo_texture);
+      if (P.albedo_texture && !(isInterior && isBlackPlaceholder)) mm.map = T.texture(P.albedo_texture, { color: true });
       // Godot's flags_transparent with alpha 1 and no texture is only there so the app can fade the part: keep it opaque.
       if ((P.alpha ?? 1) < 1 || (P.transparent && P.albedo_texture)) {
         mm.transparent = true; mm.opacity = P.alpha ?? 1; mm.depthWrite = P.depth_draw_mode === 3 || P.depth_draw_mode === 1;
@@ -102,6 +105,9 @@ export class MaterialFactory {
     }
     m.name = desc.name || key;
     m.userData.renderPriority = desc.render_priority || 0;
+    if (desc.kind === 'airflow' || desc.kind === 'defrost_front' || desc.kind === 'defrost_rear') {
+      m.userData.climateKind = desc.kind;
+    }
     this.cache.set(key, m);
     return m;
   }

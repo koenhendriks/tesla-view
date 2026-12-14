@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { fetchJson, loadGltf, loadObj } from './assets';
 import { MaterialFactory, type MaterialDesc } from './materials';
-import { resolveCable, resolveWheel, type CableDef, type LightGroup, type ModelDef, type PackManifest } from '../pack';
+import { ClimateController } from './climate';
+import { resolveCable, resolveWheel, type CableDef, type InteriorSwatch, type LightGroup, type ModelDef, type PackManifest } from '../pack';
 import type { ChargingState } from '../types';
 
 /** `*.overrides.json` written by tesla-view-extractor for a Godot scene */
 export interface SceneOverrides {
-  nodes: Record<string, { parent?: string | null; type?: string; visible?: boolean; matrix?: number[]; mesh?: string; materials?: Record<string, string> }>;
+  nodes: Record<string, {
+    parent?: string | null; type?: string; visible?: boolean; matrix?: number[];
+    mesh?: string; primitive?: { type: 'quad' | 'plane'; size?: [number, number] };
+    materials?: Record<string, string>; name?: string;
+  }>;
   materials: Record<string, MaterialDesc>;
   materials_by_name?: Record<string, string>;
 }
@@ -16,8 +21,18 @@ interface AnimJson { name: string; length: number; tracks: { nodePath: string; k
 const meshesOf = (o: THREE.Object3D): THREE.Mesh[] => (o as THREE.Mesh).isMesh ? [o as THREE.Mesh] : o.children.filter(c => (c as THREE.Mesh).isMesh) as THREE.Mesh[];
 
 /** Loads a Godot scene GLB and applies its overrides (transforms, visibility, per-surface materials). */
-export function applyOverrides(root: THREE.Object3D, ov: SceneOverrides, byName: Record<string, THREE.Object3D>, factory: MaterialFactory) {
-  root.traverse(o => { if (o.name) byName[o.name] = o; });
+export function applyOverrides(
+  root: THREE.Object3D,
+  ov: SceneOverrides,
+  byName: Record<string, THREE.Object3D>,
+  factory: MaterialFactory,
+  allByName?: Record<string, THREE.Object3D[]>,
+) {
+  root.traverse(o => {
+    if (!o.name) return;
+    byName[o.name] = o;
+    if (allByName) (allByName[o.name] ||= []).push(o);
+  });
   const pos = new THREE.Vector3(), quat = new THREE.Quaternion(), scl = new THREE.Vector3();
   const overridden = new Set<THREE.Mesh>();
   for (const [name, n] of Object.entries(ov.nodes)) {
@@ -41,16 +56,74 @@ export function applyOverrides(root: THREE.Object3D, ov: SceneOverrides, byName:
 
 /** Nodes that exist only in the .tscn (the app's Marker hotspots, Spatials group, corner Position3Ds…) are not in the
  *  GLB: create them with their .tscn transform under the right parent so they can be used as 3D anchors. */
-export function createTscnNodes(ov: SceneOverrides, glbRoot: THREE.Object3D, byName: Record<string, THREE.Object3D>) {
+export function createTscnNodes(
+  ov: SceneOverrides,
+  glbRoot: THREE.Object3D,
+  byName: Record<string, THREE.Object3D>,
+  allByName?: Record<string, THREE.Object3D[]>,
+) {
   const ensure = (name: string): THREE.Object3D | null => {
     if (byName[name]) return byName[name];
     const v = ov.nodes[name]; if (!v) return null;
     const parent = (!v.parent || v.parent === '.') ? glbRoot : ensure(v.parent.split('/').pop()!) || glbRoot;
-    const o = new THREE.Object3D(); o.name = name;
+    const o = new THREE.Object3D(); o.name = v.name || name;
     if (v.matrix) new THREE.Matrix4().fromArray(v.matrix).decompose(o.position, o.quaternion, o.scale);
-    parent.add(o); byName[name] = o; return o;
+    if (v.visible !== undefined) o.visible = v.visible;
+    parent.add(o); byName[name] = o;
+    if (allByName) (allByName[o.name] ||= []).push(o);
+    return o;
   };
   for (const [name, v] of Object.entries(ov.nodes)) if (!byName[name] && v.matrix && /^(Spatial|Position3D)$/.test(v.type || '')) ensure(name);
+  return ensure;
+}
+
+/** Instantiate MeshInstance nodes from `.overrides.json` that are not in the GLB (`.obj` or `quad`/`plane` primitives, e.g. climate overlays). */
+async function loadTscnMeshes(
+  ov: SceneOverrides,
+  glbRoot: THREE.Object3D,
+  byName: Record<string, THREE.Object3D>,
+  allByName: Record<string, THREE.Object3D[]>,
+  ensureParent: (name: string) => THREE.Object3D | null,
+  factory: MaterialFactory,
+  base: string,
+) {
+  const entries = Object.entries(ov.nodes).filter(([name, v]) => !byName[name] && (v.mesh || v.primitive));
+  await Promise.all(entries.map(async ([name, v]) => {
+    try {
+      let o: THREE.Object3D;
+      if (v.mesh) {
+        o = await loadObj(v.mesh, base);
+      } else {
+        const [w, h] = v.primitive!.size || [1, 1];
+        const geom = new THREE.PlaneGeometry(w, h);
+        if (v.primitive!.type === 'plane') geom.rotateX(-Math.PI / 2);
+        o = new THREE.Mesh(geom);
+      }
+      o.name = v.name || name;
+      const meshes: THREE.Mesh[] = [];
+      o.traverse(c => {
+        if ((c as THREE.Mesh).isMesh) {
+          if (v.mesh) c.userData.isObj = true;
+          meshes.push(c as THREE.Mesh);
+        }
+      });
+      for (const [slot, key] of Object.entries(v.materials || {})) {
+        const desc = ov.materials[key]; const mesh = meshes[+slot] || meshes[0];
+        if (mesh && desc) {
+          mesh.material = factory.build(desc, key);
+          mesh.renderOrder = (mesh.material as any).userData.renderPriority || 0;
+        }
+      }
+      if (v.matrix) new THREE.Matrix4().fromArray(v.matrix).decompose(o.position, o.quaternion, o.scale);
+      if (v.visible !== undefined) o.visible = v.visible;
+      const parent = (!v.parent || v.parent === '.') ? glbRoot : ensureParent(v.parent.split('/').pop()!) || glbRoot;
+      parent.add(o);
+      byName[name] = o;
+      (allByName[o.name] ||= []).push(o);
+    } catch (e) {
+      console.warn(`tesla-view-card: failed to load node ${name}`, e);
+    }
+  }));
 }
 
 /** Instantiates an .obj-based Godot scene (brakes, charge cable) from its overrides JSON. */
@@ -113,16 +186,38 @@ interface Player { t: number; dir: number; json: AnimJson }
 export interface LoadOptions {
   manifest: PackManifest; modelId: string; base: string; factory: MaterialFactory;
   performance?: boolean; rhd?: boolean; plate?: 'eu' | 'us'; seats7?: boolean; wheels?: string | null; cable?: string;
+  interior?: string | null; wrap?: string | null; gamma?: boolean;
+}
+
+interface InteriorMatRecord {
+  mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial;
+  slot: 'trim' | 'seats' | 'decor';
+  origColor: THREE.Color;
+  origMetalness: number;
+  origRoughness: number;
+  origMap: THREE.Texture | null;
+}
+
+interface MatMapRecord {
+  mat: THREE.MeshStandardMaterial | THREE.MeshPhysicalMaterial | THREE.MeshBasicMaterial;
+  origColor: THREE.Color;
+  origMap: THREE.Texture | null;
 }
 
 export class Vehicle {
   root!: THREE.Group;                 // GLTF scene
   glbRoot!: THREE.Object3D;           // GODOT_single_root node
   nodes: Record<string, THREE.Object3D> = {};
+  nodesByName: Record<string, THREE.Object3D[]> = {};
   markers: Record<string, THREE.Object3D> = {};   // hotspot anchors by marker name (frunk, trunk, charge_port, lock, lights …)
   lights: Record<string, LightGroup>;
   anims: Record<string, AnimJson> = {};
   wheelName: string | null = null;
+  climate?: ClimateController;
+  private interiorMats: InteriorMatRecord[] = [];
+  private paintMats: MatMapRecord[] = [];
+  private wrapTex?: THREE.Texture;
+  private wrapToken = 0;
   private players: Record<string, Player> = {};
   private lightState: Record<string, boolean> = {};
   private flash?: { until: number; timer: any };
@@ -131,7 +226,7 @@ export class Vehicle {
   private cableDef: CableDef | null;
 
   constructor(public readonly def: ModelDef, public readonly manifest: PackManifest, public readonly base: string,
-              public readonly factory: MaterialFactory, opts: LoadOptions) {
+              public readonly factory: MaterialFactory, private readonly opts: LoadOptions) {
     this.lights = opts.plate === 'eu' && def.lights_eu ? def.lights_eu : def.lights;
     this.cableDef = resolveCable(manifest, opts.cable, opts.plate);
   }
@@ -143,21 +238,175 @@ export class Vehicle {
     const v = new Vehicle(def, opts.manifest, opts.base, opts.factory, opts);
     const [gltf, ov] = await Promise.all([loadGltf(def.glb, opts.base), fetchJson<SceneOverrides>(def.overrides, opts.base)]);
     v.root = gltf.scene; v.glbRoot = v.root.children[0] || v.root;
-    applyOverrides(v.root, ov, v.nodes, opts.factory);
-    createTscnNodes(ov, v.glbRoot, v.nodes);
+    applyOverrides(v.root, ov, v.nodes, opts.factory, v.nodesByName);
+    const ensureParent = createTscnNodes(ov, v.glbRoot, v.nodes, v.nodesByName);
+    await loadTscnMeshes(ov, v.glbRoot, v.nodes, v.nodesByName, ensureParent, opts.factory, opts.base);
     v.setVisible(def.show, true); v.setVisible(def.hide, false);
-    const variant = (name: string) => { const vr = def.variants?.[name]; if (vr) { v.setVisible(vr.show, true); v.setVisible(vr.hide, false); } return !!vr; };
-    if (opts.performance) variant('performance');
-    if (opts.rhd) variant('rhd');
-    if (!variant(opts.plate === 'us' ? 'plate_us' : 'plate_eu')) { v.setVisible(['Plate_EU'], opts.plate !== 'us'); v.setVisible(['Plate_US'], opts.plate === 'us'); }
-    if (opts.seats7) variant('seats_7');
+    const activeVariants = new Set<string>();
+    if (opts.performance) activeVariants.add('performance');
+    if (opts.rhd) activeVariants.add('rhd');
+    activeVariants.add(opts.plate === 'us' ? 'plate_us' : 'plate_eu');
+    if (opts.seats7) activeVariants.add('seats_7');
+    for (const [name, vr] of Object.entries(def.variants || {})) {
+      if (!vr || activeVariants.has(name)) continue;
+      v.setVisible(vr.show, false); v.setVisible(vr.hide, true);
+    }
+    let hasPlateVariant = false;
+    for (const name of activeVariants) {
+      const vr = def.variants?.[name];
+      if (!vr) continue;
+      if (name === 'plate_eu' || name === 'plate_us') hasPlateVariant = true;
+      v.setVisible(vr.hide, false); v.setVisible(vr.show, true);
+    }
+    if (!hasPlateVariant) { v.setVisible(['Plate_EU'], opts.plate !== 'us'); v.setVisible(['Plate_US'], opts.plate === 'us'); }
+    v.collectInteriors();
+    v.collectPaintMaterials();
+    if (opts.interior) v.setInterior(opts.interior);
+    if (opts.wrap) v.setWrap(opts.wrap);
+    v.climate = new ClimateController(opts.manifest.climate, def.climate, opts.factory.textures, opts.gamma ?? true, v.root);
     v.buildMarkers();
     await Promise.all([v.loadWheels(opts.wheels), v.loadBrakes(!!opts.performance), v.loadAnimations()]);
     for (const group of Object.values(v.lights)) { group.on.forEach(n => v.setVisible([n], false)); (group.off || []).forEach(n => v.setVisible([n], true)); }
     return v;
   }
 
-  setVisible(names: string[], on: boolean) { for (const n of names) if (this.nodes[n]) this.nodes[n].visible = on; }
+  setVisible(names: string[], on: boolean) {
+    for (const n of names) {
+      const hits = this.nodesByName[n];
+      if (hits?.length) hits.forEach(o => { o.visible = on; });
+      else if (this.nodes[n]) this.nodes[n].visible = on;
+    }
+  }
+
+  private collectInteriors() {
+    const seen = new Set<THREE.Material>();
+    this.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || seen.has(m)) continue;
+        const name = m.name || '';
+        const gd = (m.userData as any)?.godot || {};
+        const slot: InteriorMatRecord['slot'] | null = gd.interior_slot || (
+          name === 'InteriorSeats' || /^InteriorSeats_/i.test(name) ? 'seats'
+          : name === 'Decor' || name === 'Wood_Walnut' || /^Decor_/i.test(name) ? 'decor'
+          : (gd.interior || name === 'Interior' || (/^Interior_/i.test(name) && !/^Interior_Fade/i.test(name))) ? 'trim'
+          : null
+        );
+        if (!slot) continue;
+        seen.add(m);
+        const mm = m as InteriorMatRecord['mat'];
+        if ('aoMap' in mm && mm.aoMap && !mm.userData._interiorAoPatched) {
+          mm.userData._interiorAoPatched = true;
+          mm.aoMapIntensity = 1.0;
+          mm.customProgramCacheKey = () => 'tesla-view-interior-ao';
+          mm.onBeforeCompile = (shader) => {
+            shader.fragmentShader = shader.fragmentShader.replace(
+              '#include <aomap_fragment>',
+              `#ifdef USE_AOMAP
+                float teslaAo = texture2D( aoMap, vAoMapUv ).r;
+                float teslaAoCurve = mix(0.25, 1.0, pow(clamp(teslaAo, 0.0, 1.0), 1.35));
+                reflectedLight.directDiffuse *= teslaAoCurve;
+                reflectedLight.indirectDiffuse *= teslaAoCurve;
+              #endif
+              #include <aomap_fragment>`,
+            );
+          };
+          mm.needsUpdate = true;
+        }
+        this.interiorMats.push({
+          mat: mm,
+          slot,
+          origColor: mm.color.clone(),
+          origMetalness: 'metalness' in mm ? mm.metalness : 0,
+          origRoughness: 'roughness' in mm ? mm.roughness : 1,
+          origMap: mm.map || null,
+        });
+      }
+    });
+  }
+
+  /** Apply an interior swatch from `model.interiors` (or restore baked materials when unset/empty). */
+  setInterior(name?: string | null) {
+    const entry = name ? this.def.interiors?.[name] : undefined;
+    for (const item of this.interiorMats) {
+      const swatch: InteriorSwatch | null = !entry
+        ? null
+        : item.slot === 'seats'
+          ? (entry.seats || entry)
+          : item.slot === 'decor'
+            ? (entry.decor || null)
+            : entry;
+      if (!swatch) {
+        item.mat.color.copy(item.origColor);
+        if ('metalness' in item.mat) item.mat.metalness = item.origMetalness;
+        if ('roughness' in item.mat) item.mat.roughness = item.origRoughness;
+        if (item.mat.map !== item.origMap) item.mat.map = item.origMap;
+      } else {
+        item.mat.color.copy(this.factory.color(swatch.albedo || [0.1, 0.1, 0.1]));
+        if ('metalness' in item.mat) item.mat.metalness = swatch.metallic ?? item.origMetalness;
+        if ('roughness' in item.mat) item.mat.roughness = swatch.roughness ?? item.origRoughness;
+        if (item.mat.map) item.mat.map = null;
+      }
+      item.mat.needsUpdate = true;
+    }
+  }
+
+  private collectPaintMaterials() {
+    const seen = new Set<THREE.Material>();
+    this.root.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (!mesh.isMesh) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m || seen.has(m)) continue;
+        const gd = (m.userData as any)?.godot || {};
+        const name = m.name || '';
+        const isPaint = !!(m.userData as any)?.isPaint || gd.kind === 'car_paint' || /^Paint(?:Skybox|_Rough|_Fade|$|_)/i.test(name);
+        if (!isPaint || !('color' in m)) continue;
+        seen.add(m);
+        const mm = m as MatMapRecord['mat'];
+        this.paintMats.push({ mat: mm, origColor: mm.color.clone(), origMap: mm.map || null });
+      }
+    });
+  }
+
+  /** Apply a custom wrap texture URL (or restore the configured paint color when cleared). */
+  setWrap(url?: string | null, onLoad?: () => void) {
+    const tok = ++this.wrapToken;
+    if (this.wrapTex) { this.wrapTex.dispose(); this.wrapTex = undefined; }
+    if (!url) {
+      for (const item of this.paintMats) {
+        item.mat.map = item.origMap;
+        item.mat.color.copy(item.origColor);
+        item.mat.needsUpdate = true;
+      }
+      return;
+    }
+    new THREE.TextureLoader().load(url, (tex) => {
+      if (tok !== this.wrapToken) { tex.dispose(); return; }
+      let hasUv1 = false;
+      this.root.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (!mesh.isMesh || !mesh.geometry?.attributes?.uv1) return;
+        const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+        if (mats.some(m => this.paintMats.some(p => p.mat === m))) hasUv1 = true;
+      });
+      tex.flipY = false;
+      tex.channel = hasUv1 ? 1 : 0;
+      tex.colorSpace = (this.opts.gamma ?? true) ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+      tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+      this.wrapTex = tex;
+      for (const item of this.paintMats) {
+        item.mat.map = tex;
+        // Studio env_energy (~4) + LightProbe amplify diffuse by ~4-5x; scale albedo like the paint table so wraps don't clip.
+        item.mat.color.setScalar(0.18);
+        item.mat.needsUpdate = true;
+      }
+      onLoad?.();
+    }, undefined, (err) => console.warn(`tesla-view-card: wrap "${url}" failed to load`, err));
+  }
 
   /** Marker nodes → anchors. The app's own tap targets (kind "marker") win over the root locators. */
   private buildMarkers() {
@@ -324,9 +573,14 @@ export class Vehicle {
     if (this.cable?.group.visible && this.cable.flow.flow.uFlowState.value !== 0) {
       const u = this.cable.flow.flow; u.uTime.value = (u.uTime.value + dt) % u.uPulseFreq.value; busy = true;
     }
+    if (this.climate?.update(dt)) busy = true;
     if (this.flash) busy = true;
     return busy;
   }
 
-  dispose() { this.root?.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); }); }
+  dispose() {
+    this.climate?.dispose();
+    this.wrapTex?.dispose();
+    this.root?.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+  }
 }
