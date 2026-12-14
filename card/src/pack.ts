@@ -17,11 +17,13 @@ export interface PackIndex {
 export interface LightGroup { on: string[]; off?: string[] }
 export interface Marker { name: string; node: string; parent: string | null; position: number[]; kind: 'marker' | 'locator' | string }
 export interface Variant { show: string[]; hide: string[] }
+export interface ModelClimateDef { airflow?: string[]; defrost_front?: string[]; defrost_rear?: string[]; roof_fade_materials?: string[] }
 export interface ModelDef {
   name: string; codename?: string; aliases?: string[]; kind: 'glb' | 'obj'; dir: string; glb: string | null; overrides: string; root?: string;
   animations: Record<string, string>; closures: Record<string, string[]>; bindings: Record<string, string>;
   show: string[]; hide: string[]; variants: Record<string, Variant | null>;
   lights: Record<string, LightGroup>; lights_eu?: Record<string, LightGroup> | null;
+  climate?: ModelClimateDef;
   pivots: { wheels: string[]; brakes: string[]; charge_port?: string | null; front?: string | null; rear?: string | null };
   markers: Marker[]; brakes: Record<string, { front?: string; rear?: string }>; brakes_default?: string | null;
   wheel_family?: string | null; default_wheel?: string | null; warnings?: string[];
@@ -37,12 +39,31 @@ export interface PackEnvironment {
   fallback_energy?: { env_energy: number; amb_energy: number }; fov: number; bg: { dark: string; light: string };
   flash: { duration_s: number; interval_s: number };
 }
+export interface ClimateAirflowConfig {
+  colors?: { cold?: string; heat?: string }; colors_above?: { cold?: string; heat?: string };
+  speed?: number; loop?: number; uv_scale?: number[]; scroll_speed?: number[];
+  blend_mode?: string; unshaded?: boolean; depth_test_disable_above?: boolean; noise_texture?: string;
+}
+export interface ClimateDefrostFrontConfig {
+  color?: string; speed?: number; loop?: number; uv_scale?: number[]; scroll_speed?: number[];
+  unshaded?: boolean; cull_disabled?: boolean; depth_test_disable_above?: boolean; noise_texture?: string;
+}
+export interface ClimateDefrostRearConfig {
+  color?: string; amplitude?: number; unshaded?: boolean; cull_disabled_above?: boolean;
+}
+export interface PackClimate {
+  airflow?: ClimateAirflowConfig; defrost_front?: ClimateDefrostFrontConfig; defrost_rear?: ClimateDefrostRearConfig;
+  noise_texture?: string; roof_fade_duration_s?: number;
+}
 export interface PackManifest {
   format: number; app_version?: string | null; generated_by?: { tool: string; version: string };
   models: Record<string, ModelDef>; wheels: Record<string, WheelDef>; wheel_aliases: Record<string, string>;
   cables: Record<string, CableDef>;
   paints: { base_roughness: number; base_metallic?: number; fallback: Paint | null; colors: Record<string, Paint> };
-  environment: PackEnvironment; warnings?: string[];
+  environment: PackEnvironment;
+  camera_presets?: Record<string, EnvPreset['camera'] | { camera: EnvPreset['camera'] }>;
+  climate?: PackClimate;
+  warnings?: string[];
 }
 
 export class PackLoader {

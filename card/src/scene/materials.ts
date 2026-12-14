@@ -102,6 +102,9 @@ export class MaterialFactory {
     }
     m.name = desc.name || key;
     m.userData.renderPriority = desc.render_priority || 0;
+    if (desc.kind === 'airflow' || desc.kind === 'defrost_front' || desc.kind === 'defrost_rear') {
+      m.userData.climateKind = desc.kind;
+    }
     this.cache.set(key, m);
     return m;
   }

@@ -1,12 +1,17 @@
 import * as THREE from 'three';
 import { fetchJson, loadGltf, loadObj } from './assets';
 import { MaterialFactory, type MaterialDesc } from './materials';
+import { ClimateController } from './climate';
 import { resolveCable, resolveWheel, type CableDef, type LightGroup, type ModelDef, type PackManifest } from '../pack';
 import type { ChargingState } from '../types';
 
 /** `*.overrides.json` written by tesla-view-extractor for a Godot scene */
 export interface SceneOverrides {
-  nodes: Record<string, { parent?: string | null; type?: string; visible?: boolean; matrix?: number[]; mesh?: string; materials?: Record<string, string> }>;
+  nodes: Record<string, {
+    parent?: string | null; type?: string; visible?: boolean; matrix?: number[];
+    mesh?: string; primitive?: { type: 'quad' | 'plane'; size?: [number, number] };
+    materials?: Record<string, string>; name?: string;
+  }>;
   materials: Record<string, MaterialDesc>;
   materials_by_name?: Record<string, string>;
 }
@@ -46,11 +51,55 @@ export function createTscnNodes(ov: SceneOverrides, glbRoot: THREE.Object3D, byN
     if (byName[name]) return byName[name];
     const v = ov.nodes[name]; if (!v) return null;
     const parent = (!v.parent || v.parent === '.') ? glbRoot : ensure(v.parent.split('/').pop()!) || glbRoot;
-    const o = new THREE.Object3D(); o.name = name;
+    const o = new THREE.Object3D(); o.name = v.name || name;
     if (v.matrix) new THREE.Matrix4().fromArray(v.matrix).decompose(o.position, o.quaternion, o.scale);
+    if (v.visible !== undefined) o.visible = v.visible;
     parent.add(o); byName[name] = o; return o;
   };
   for (const [name, v] of Object.entries(ov.nodes)) if (!byName[name] && v.matrix && /^(Spatial|Position3D)$/.test(v.type || '')) ensure(name);
+  return ensure;
+}
+
+/** Instantiate MeshInstance nodes from `.overrides.json` that are not in the GLB (`.obj` or `quad`/`plane` primitives, e.g. climate overlays). */
+async function loadTscnMeshes(
+  ov: SceneOverrides,
+  glbRoot: THREE.Object3D,
+  byName: Record<string, THREE.Object3D>,
+  ensureParent: (name: string) => THREE.Object3D | null,
+  factory: MaterialFactory,
+  base: string,
+) {
+  const entries = Object.entries(ov.nodes).filter(([name, v]) => !byName[name] && (v.mesh || v.primitive));
+  await Promise.all(entries.map(async ([name, v]) => {
+    try {
+      let o: THREE.Object3D;
+      if (v.mesh) {
+        o = await loadObj(v.mesh, base);
+      } else {
+        const [w, h] = v.primitive!.size || [1, 1];
+        const geom = new THREE.PlaneGeometry(w, h);
+        if (v.primitive!.type === 'plane') geom.rotateX(-Math.PI / 2);
+        o = new THREE.Mesh(geom);
+      }
+      o.name = v.name || name;
+      const meshes: THREE.Mesh[] = [];
+      o.traverse(c => { if ((c as THREE.Mesh).isMesh) meshes.push(c as THREE.Mesh); });
+      for (const [slot, key] of Object.entries(v.materials || {})) {
+        const desc = ov.materials[key]; const mesh = meshes[+slot] || meshes[0];
+        if (mesh && desc) {
+          mesh.material = factory.build(desc, key);
+          mesh.renderOrder = (mesh.material as any).userData.renderPriority || 0;
+        }
+      }
+      if (v.matrix) new THREE.Matrix4().fromArray(v.matrix).decompose(o.position, o.quaternion, o.scale);
+      if (v.visible !== undefined) o.visible = v.visible;
+      const parent = (!v.parent || v.parent === '.') ? glbRoot : ensureParent(v.parent.split('/').pop()!) || glbRoot;
+      parent.add(o);
+      byName[name] = o;
+    } catch (e) {
+      console.warn(`tesla-view-card: failed to load node ${name}`, e);
+    }
+  }));
 }
 
 /** Instantiates an .obj-based Godot scene (brakes, charge cable) from its overrides JSON. */
@@ -112,7 +161,7 @@ interface Player { t: number; dir: number; json: AnimJson }
 
 export interface LoadOptions {
   manifest: PackManifest; modelId: string; base: string; factory: MaterialFactory;
-  performance?: boolean; rhd?: boolean; plate?: 'eu' | 'us'; seats7?: boolean; wheels?: string | null; cable?: string;
+  performance?: boolean; rhd?: boolean; plate?: 'eu' | 'us'; seats7?: boolean; wheels?: string | null; cable?: string; gamma?: boolean;
 }
 
 export class Vehicle {
@@ -123,6 +172,7 @@ export class Vehicle {
   lights: Record<string, LightGroup>;
   anims: Record<string, AnimJson> = {};
   wheelName: string | null = null;
+  climate?: ClimateController;
   private players: Record<string, Player> = {};
   private lightState: Record<string, boolean> = {};
   private flash?: { until: number; timer: any };
@@ -144,13 +194,15 @@ export class Vehicle {
     const [gltf, ov] = await Promise.all([loadGltf(def.glb, opts.base), fetchJson<SceneOverrides>(def.overrides, opts.base)]);
     v.root = gltf.scene; v.glbRoot = v.root.children[0] || v.root;
     applyOverrides(v.root, ov, v.nodes, opts.factory);
-    createTscnNodes(ov, v.glbRoot, v.nodes);
+    const ensureParent = createTscnNodes(ov, v.glbRoot, v.nodes);
+    await loadTscnMeshes(ov, v.glbRoot, v.nodes, ensureParent, opts.factory, opts.base);
     v.setVisible(def.show, true); v.setVisible(def.hide, false);
     const variant = (name: string) => { const vr = def.variants?.[name]; if (vr) { v.setVisible(vr.show, true); v.setVisible(vr.hide, false); } return !!vr; };
     if (opts.performance) variant('performance');
     if (opts.rhd) variant('rhd');
     if (!variant(opts.plate === 'us' ? 'plate_us' : 'plate_eu')) { v.setVisible(['Plate_EU'], opts.plate !== 'us'); v.setVisible(['Plate_US'], opts.plate === 'us'); }
     if (opts.seats7) variant('seats_7');
+    v.climate = new ClimateController(opts.manifest.climate, def.climate, opts.factory.textures, opts.gamma ?? true, v.root);
     v.buildMarkers();
     await Promise.all([v.loadWheels(opts.wheels), v.loadBrakes(!!opts.performance), v.loadAnimations()]);
     for (const group of Object.values(v.lights)) { group.on.forEach(n => v.setVisible([n], false)); (group.off || []).forEach(n => v.setVisible([n], true)); }
@@ -324,9 +376,13 @@ export class Vehicle {
     if (this.cable?.group.visible && this.cable.flow.flow.uFlowState.value !== 0) {
       const u = this.cable.flow.flow; u.uTime.value = (u.uTime.value + dt) % u.uPulseFreq.value; busy = true;
     }
+    if (this.climate?.update(dt)) busy = true;
     if (this.flash) busy = true;
     return busy;
   }
 
-  dispose() { this.root?.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); }); }
+  dispose() {
+    this.climate?.dispose();
+    this.root?.traverse(o => { const m = o as THREE.Mesh; if (m.isMesh) m.geometry.dispose(); });
+  }
 }

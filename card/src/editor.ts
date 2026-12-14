@@ -19,6 +19,8 @@ const CHANNEL_DOMAINS: Record<ChannelId, string[]> = {
   headlights: ['binary_sensor', 'input_boolean', 'switch', 'light', 'sensor'],
   drl: ['binary_sensor', 'input_boolean', 'switch', 'light', 'sensor'],
   flash_lights: ['button', 'input_button', 'script', 'switch', 'light'],
+  climate: ['climate', 'switch', 'input_boolean', 'binary_sensor', 'sensor'],
+  defrost: ['switch', 'binary_sensor', 'input_boolean', 'sensor'],
 };
 
 const LABELS: Record<string, string> = {
@@ -28,7 +30,7 @@ const LABELS: Record<string, string> = {
   door_fl: 'Front left door', door_fr: 'Front right door', door_rl: 'Rear left door', door_rr: 'Rear right door',
   window_fl: 'Front left window', window_fr: 'Front right window', window_rl: 'Rear left window', window_rr: 'Rear right window',
   charge_cable: 'Charge cable connected', charging: 'Charging state', headlights: 'Headlights', drl: 'Daytime running lights',
-  flash_lights: 'Flash lights',
+  flash_lights: 'Flash lights', climate: 'Climate / HVAC', defrost: 'Defrost',
 };
 
 const HELPERS: Record<string, string> = {
@@ -43,6 +45,8 @@ const HELPERS: Record<string, string> = {
   flash_lights: 'button/script pressed by the lights hotspot',
   headlights: 'no Tesla Fleet equivalent – e.g. a BLE binary sensor',
   drl: 'no Tesla Fleet equivalent',
+  climate: 'climate entity (off, heat_cool, cool, heat) or on/off entity',
+  defrost: 'defrost switch or binary sensor (drives both front and rear defrost)',
 };
 
 /** Visual editor: device + look (from the asset pack) + one entity picker per channel. `states:` / `actions:` stay YAML. */
@@ -102,7 +106,7 @@ export class TeslaViewCardEditor extends LitElement {
           ...group(['frunk', 'trunk', 'charge_port', 'lock']),
           { type: 'grid', name: '', schema: group(['door_fl', 'door_fr', 'door_rl', 'door_rr']) },
           { type: 'grid', name: '', schema: group(['window_fl', 'window_fr', 'window_rl', 'window_rr']) },
-          ...group(['charge_cable', 'charging', 'headlights', 'drl', 'flash_lights']),
+          ...group(['charge_cable', 'charging', 'headlights', 'drl', 'flash_lights', 'climate', 'defrost']),
         ] },
     ];
   }

@@ -109,6 +109,8 @@ entities:
   headlights: binary_sensor.ble_headlights   # no Fleet equivalent – optional
   drl: …
   flash_lights: button.model_y_flash_lights
+  climate: climate.model_y_climate           # off | heat_cool | cool | heat → cabin airflow
+  defrost: binary_sensor.model_y_defrost     # front + rear defrost
 states:                                       # what counts as "on" / which enum values mean what (YAML only)
   headlights: { on: ["on", "true", "1"] }
   charging: { charging: [charging, starting], complete: [complete], stopped: [stopped, no_power] }

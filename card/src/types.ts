@@ -19,9 +19,11 @@ export type ChannelId =
   | 'frunk' | 'trunk' | 'charge_port' | 'lock'
   | 'door_fl' | 'door_fr' | 'door_rl' | 'door_rr'
   | 'window_fl' | 'window_fr' | 'window_rl' | 'window_rr'
-  | 'charge_cable' | 'charging' | 'headlights' | 'drl' | 'flash_lights';
+  | 'charge_cable' | 'charging' | 'headlights' | 'drl' | 'flash_lights'
+  | 'climate' | 'defrost';
 
 export type ChargingState = 'charging' | 'complete' | 'stopped' | 'disconnected' | 'unknown';
+export type ClimateMode = 'off' | 'cold' | 'heat';
 
 export interface ActionConfig {
   action: string;                 // "domain.service"
@@ -55,4 +57,5 @@ export interface VehicleState {
   door_fl: boolean; door_fr: boolean; door_rl: boolean; door_rr: boolean;
   window_fl: boolean; window_fr: boolean; window_rl: boolean; window_rr: boolean;
   charge_cable: boolean; charging: ChargingState; headlights: boolean; drl: boolean;
+  climate: ClimateMode; defrost: boolean;
 }

@@ -1,4 +1,4 @@
-import type { ActionConfig, CardConfig, ChannelId, ChargingState, HassEntity, HomeAssistant } from '../types';
+import type { ActionConfig, CardConfig, ChannelId, ChargingState, ClimateMode, HassEntity, HomeAssistant } from '../types';
 
 /**
  * Channels turn Home Assistant entities into vehicle state. Every channel can be mapped to any entity of any
@@ -8,6 +8,7 @@ import type { ActionConfig, CardConfig, ChannelId, ChargingState, HassEntity, Ho
 export const CHANNELS: ChannelId[] = [
   'frunk', 'trunk', 'charge_port', 'lock', 'door_fl', 'door_fr', 'door_rl', 'door_rr',
   'window_fl', 'window_fr', 'window_rl', 'window_rr', 'charge_cable', 'charging', 'headlights', 'drl', 'flash_lights',
+  'climate', 'defrost',
 ];
 
 /** Tesla Fleet entity-registry translation_key (+ domain) → channel. Driver side = left for LHD cars. */
@@ -27,6 +28,10 @@ const DISCOVERY: { key: string; domain: string; channel: ChannelId; rhdChannel?:
   { key: 'charge_state_conn_charge_cable', domain: 'binary_sensor', channel: 'charge_cable' },
   { key: 'charge_state_charging_state', domain: 'sensor', channel: 'charging' },
   { key: 'flash_lights', domain: 'button', channel: 'flash_lights' },
+  { key: 'climate', domain: 'climate', channel: 'climate' },
+  { key: 'climate_state_defrosting', domain: 'binary_sensor', channel: 'defrost' },
+  { key: 'defrost', domain: 'switch', channel: 'defrost' },
+  { key: 'defrost', domain: 'binary_sensor', channel: 'defrost' },
 ];
 
 interface RegistryEntry { entity_id: string; device_id?: string | null; translation_key?: string | null; platform?: string; disabled_by?: string | null }
@@ -42,6 +47,8 @@ export async function resolveEntities(hass: HomeAssistant, config: CardConfig): 
         const domain = e.entity_id.split('.')[0];
         const d = DISCOVERY.find(x => x.key === e.translation_key && x.domain === domain);
         if (d) map[(config as any).rhd && d.rhdChannel ? d.rhdChannel : d.channel] = e.entity_id;
+        else if (domain === 'climate' && !map.climate) map.climate = e.entity_id;
+        else if ((domain === 'switch' || domain === 'binary_sensor') && !map.defrost && e.entity_id.endsWith('_defrost')) map.defrost = e.entity_id;
       }
     } catch (err) { console.warn('tesla-view-card: entity registry lookup failed', err); }
   }
@@ -75,6 +82,32 @@ export function readCharging(entity: HassEntity | undefined, config: CardConfig)
   for (const [k, v] of Object.entries(table)) if (has(v, s)) return k as ChargingState;
   if (entity.entity_id.startsWith('binary_sensor.') || entity.entity_id.startsWith('switch.')) return s === 'on' ? 'charging' : 'stopped';
   return 'unknown';
+}
+
+export function readClimate(entity: HassEntity | undefined, config: CardConfig): { mode: ClimateMode; defrost: boolean } {
+  if (!entity || entity.state === 'unavailable' || entity.state === 'unknown') return { mode: 'off', defrost: false };
+  const s = entity.state.toLowerCase();
+  const preset = String(entity.attributes?.preset_mode || '').toLowerCase();
+  const defrost = preset.includes('defrost');
+  const custom = config.states?.climate;
+  if (custom) {
+    if (has(custom.heat, s)) return { mode: 'heat', defrost };
+    if (has(custom.cold, s)) return { mode: 'cold', defrost };
+    if (has(custom.off, s)) return { mode: 'off', defrost };
+  }
+  if (entity.entity_id.startsWith('climate.')) {
+    if (s === 'off') return { mode: 'off', defrost };
+    const action = String(entity.attributes?.hvac_action || '').toLowerCase();
+    if (action === 'heating' || s === 'heat') return { mode: 'heat', defrost };
+    if (action === 'cooling' || s === 'cool') return { mode: 'cold', defrost };
+    const target = Number(entity.attributes?.temperature);
+    const current = Number(entity.attributes?.current_temperature);
+    if (Number.isFinite(target) && Number.isFinite(current)) {
+      return { mode: current < target ? 'heat' : 'cold', defrost };
+    }
+    return { mode: 'cold', defrost };
+  }
+  return { mode: readBool(entity, 'climate', config) ? 'cold' : 'off', defrost };
 }
 
 /** Default services for hotspot actions; `actions:` in the config overrides any of them (keys below). */
