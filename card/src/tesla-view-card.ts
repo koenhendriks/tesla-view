@@ -27,6 +27,12 @@ const LOAD_KEYS: (keyof CardConfig)[] = ['wrap_url', 'model', 'trim', 'paint', '
 
 interface Pending { value: any; since: string | undefined; until: number }
 
+const COMMAND_LABELS = {
+  frunk_open: 'Open frunk', trunk_open: 'Open trunk', trunk_close: 'Close trunk',
+  charge_port_open: 'Open charge port', charge_port_close: 'Close charge port',
+  lock: 'Lock car', unlock: 'Unlock car', flash_lights: 'Flash lights',
+};
+
 export class TeslaViewCard extends LitElement {
   static styles = css`
     :host { display: block; }
@@ -40,6 +46,19 @@ export class TeslaViewCard extends LitElement {
     .nopack b { font-size: 16px; }
     .nopack a { color: var(--primary-color, #03a9f4); }
     .nopack .sub { color: var(--secondary-text-color, #aaa); font-size: 12px; }
+    dialog { width: min(380px, 100vw - 32px); padding: 0; border: 0; border-radius: 18px;
+      background: var(--card-background-color, white); color: var(--primary-text-color, #182231);
+      box-shadow: 0 16px 56px #0004; font: 16px/1.45 var(--mdc-typography-font-family, system-ui); }
+    dialog::backdrop { background: rgb(8 16 28 / 56%); }
+    dialog section { padding: 22px; }
+    dialog h2 { font-size: 21px; margin: 0; }
+    dialog p { margin: 8px 0 22px; color: var(--secondary-text-color, #526275); }
+    dialog footer { display: flex; gap: 12px; }
+    dialog button { border: 0; border-radius: 10px; font: inherit; font-weight: 600; cursor: pointer;
+      min-height: 48px; padding: 8px; flex: 1; background: #80808022; color: inherit; touch-action: manipulation; }
+    dialog button:focus-visible { outline: 2px solid var(--primary-color, #2876cc); outline-offset: 3px; }
+    dialog .send { flex: 1.5; background: #ad3028; color: white; }
+    dialog .send:disabled { opacity: .55; cursor: default; }
   `;
 
   static getStubConfig() { return {}; }
@@ -49,6 +68,7 @@ export class TeslaViewCard extends LitElement {
   private config!: CardConfig;
   private entities: Partial<Record<ChannelId, string>> = {};
   private pending: Partial<Record<ChannelId, Pending>> = {};
+  private dialogPress: EventTarget | null = null;
   private state: Partial<VehicleState> = {};
   private message = '';
   private error = '';
@@ -79,6 +99,7 @@ export class TeslaViewCard extends LitElement {
   // ---------- Lovelace API ----------
   setConfig(config: CardConfig) {
     if (!config) throw new Error('Invalid configuration');
+    this.dismissConfirmation();
     const prev = this.config;
     this.config = { ...DEFAULTS, ...config } as CardConfig;
     if (!prev || LOAD_KEYS.some(k => (prev as any)[k] !== (this.config as any)[k])) this.loadVehicle();
@@ -106,7 +127,20 @@ export class TeslaViewCard extends LitElement {
           <a href="https://github.com/koenhendriks/tesla-view-extractor" target="_blank" rel="noopener">tesla-view-extractor</a> and upload it under
           <a href="/config/integrations/integration/tesla_view">Settings → Devices &amp; services → Tesla View → Configure</a>.</span>
         <span class="sub"><a href=${DOCS_PACK_URL} target="_blank" rel="noopener">How it works</a></span></div>` : ''}
-      <div class="msg ${this.error ? 'err' : ''}">${this.error || this.message}</div></div></ha-card>`;
+      <div class="msg ${this.error ? 'err' : ''}">${this.error || this.message}</div></div>
+      <dialog role="alertdialog" aria-labelledby="question" aria-describedby="consequence"
+        @pointerdown=${(ev: PointerEvent) => { this.dialogPress = ev.target; }}
+        @pointercancel=${() => { this.dialogPress = null; }}
+        @click=${this.onDialogClick}>
+        <section>
+          <h2 id="question"></h2>
+          <p id="consequence"></p>
+          <footer>
+            <button type="button" autofocus>Cancel</button>
+            <button type="button" class="send" disabled></button>
+          </footer>
+        </section>
+      </dialog></ha-card>`;
   }
 
   // ---------- lifecycle ----------
@@ -126,7 +160,7 @@ export class TeslaViewCard extends LitElement {
     this.applyTheme(); this.resize();
     if (this.config && !this.vehicle) this.loadVehicle();
   }
-  disconnectedCallback() { super.disconnectedCallback(); this.ro?.disconnect(); this.io?.disconnect(); this.studio?.dispose(); this.studio = undefined; }
+  disconnectedCallback() { this.dismissConfirmation(); super.disconnectedCallback(); this.ro?.disconnect(); this.io?.disconnect(); this.studio?.dispose(); this.studio = undefined; }
   connectedCallback() { super.connectedCallback(); this.updateStudio(); if (this.renderer) { this.ro?.observe(this.renderRoot.querySelector('.wrap')!); this.io?.observe(this); this.wake(200); } }
   protected updated(_: PropertyValues) { this.resize(); }
 
@@ -290,10 +324,67 @@ export class TeslaViewCard extends LitElement {
     this.wake(1500);
   }
 
-  private async command(channel: ChannelId, actionKey: string, optimistic: any) {
+  private dismissConfirmation() {
+    const dialog = this.renderRoot?.querySelector('dialog');
+    if (dialog?.open) dialog.close('cancel');
+  }
+
+  private onDialogClick(ev: MouseEvent) {
+    // Touch can synthesize a click over the dialog after the hotspot's pointerup.
+    // Require a fresh press on the same control, except for keyboard / assistive activation.
+    const pressed = this.dialogPress;
+    this.dialogPress = null;
+    ev.stopPropagation();
+    const dialog = ev.currentTarget as HTMLDialogElement;
+    if (ev.detail !== 0 && pressed !== ev.target) {
+      ev.preventDefault();
+      dialog.querySelector<HTMLButtonElement>('[autofocus]')!.focus({ preventScroll: true });
+      return;
+    }
+    if (ev.target === dialog) dialog.close('cancel');
+    else if (ev.target instanceof HTMLButtonElement && !ev.target.disabled) {
+      dialog.close(ev.target.classList.contains('send') ? 'send' : 'cancel');
+    }
+  }
+
+  private async confirmCommand(key: keyof typeof COMMAND_LABELS): Promise<boolean> {
+    const dialog = this.renderRoot.querySelector('dialog');
+    if (!dialog?.showModal || !this.isConnected || dialog.open || dialog.onclose) return false;
+    const send = dialog.querySelector<HTMLButtonElement>('.send')!;
+    const label = COMMAND_LABELS[key];
+    dialog.querySelector('h2')!.textContent = label + '?';
+    dialog.querySelector('p')!.textContent = key === 'frunk_open'
+      ? 'You’ll need to close the frunk by hand.'
+      : 'This sends a command to your car immediately.';
+    send.textContent = label;
+    send.disabled = true;
+    this.dialogPress = null;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    // Ignore the tail of a double-click or a synthesized tap on the newly opened dialog.
+    const timer = setTimeout(() => { send.disabled = false; }, 350);
+    return new Promise(resolve => {
+      dialog.onclose = () => {
+        clearTimeout(timer);
+        dialog.onclose = null;
+        resolve(dialog.returnValue === 'send' && this.isConnected);
+      };
+    });
+  }
+
+  private async command(channel: ChannelId, actionKey: keyof typeof COMMAND_LABELS, optimistic: boolean) {
     const a = actionFor(actionKey, this.config, this.entities);
     if (!a) { this.toast(`No action configured for ${actionKey}`); return; }
-    const e = this.entities[channel] ? this._hass.states[this.entities[channel]!] : undefined;
+    const config = this.config, id = this.entities[channel];
+    const e = id ? this._hass.states[id] : undefined;
+    const before = this.effective()[channel];
+    if (!await this.confirmCommand(actionKey)) return;
+    const current = id ? this._hass.states[id] : undefined;
+    if (config !== this.config || id !== this.entities[channel] || e?.state !== current?.state ||
+        e?.last_changed !== current?.last_changed || before !== this.effective()[channel]) {
+      this.toast('Vehicle status changed. Please try again.');
+      return;
+    }
     if (channel === 'flash_lights') this.vehicle?.flashLights(1, () => this.wake(200));
     else { this.pending[channel] = { value: optimistic, since: e?.last_changed, until: Date.now() + 60_000 }; this.applyState(this.effective(), true); }
     try { await runAction(this._hass, a); }
