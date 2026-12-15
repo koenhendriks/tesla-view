@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { LightProbeGenerator } from 'three/examples/jsm/lights/LightProbeGenerator.js';
 import { ASSETS_ROOT, INDEX_REV, assetUrl, TextureCache } from './scene/assets';
 import { MaterialFactory } from './scene/materials';
+import { StudioScene } from './scene/studio';
 import { Vehicle } from './scene/vehicle';
 import { PackLoader, resolvePaint, type EnvPreset, type PackEnvironment, type PackIndex, type PackManifest } from './pack';
 import { createHotspots } from './hotspots';
@@ -22,9 +23,15 @@ const DOCS_PACK_URL = DOCS_URL + '#asset-pack';
 const CAMERA_FIT = 0.84;
 
 const DEFAULTS: Partial<CardConfig> = { trim: 'premium', plate: 'eu', seats: 5, cable: 'auto', theme: 'auto', camera: 'parked', aspect_ratio: '16:9', hotspots: true };
-const LOAD_KEYS: (keyof CardConfig)[] = ['model', 'trim', 'paint', 'wheels', 'plate', 'seats', 'cable', 'rhd', 'hotspots'];
+const LOAD_KEYS: (keyof CardConfig)[] = ['wrap_url', 'model', 'trim', 'paint', 'wheels', 'plate', 'seats', 'cable', 'rhd', 'hotspots'];
 
 interface Pending { value: any; since: string | undefined; until: number }
+
+const COMMAND_LABELS = {
+  frunk_open: 'Open frunk', trunk_open: 'Open trunk', trunk_close: 'Close trunk',
+  charge_port_open: 'Open charge port', charge_port_close: 'Close charge port',
+  lock: 'Lock car', unlock: 'Unlock car', flash_lights: 'Flash lights',
+};
 
 export class TeslaViewCard extends LitElement {
   static styles = css`
@@ -39,6 +46,19 @@ export class TeslaViewCard extends LitElement {
     .nopack b { font-size: 16px; }
     .nopack a { color: var(--primary-color, #03a9f4); }
     .nopack .sub { color: var(--secondary-text-color, #aaa); font-size: 12px; }
+    dialog { width: min(380px, 100vw - 32px); padding: 0; border: 0; border-radius: 18px;
+      background: var(--card-background-color, white); color: var(--primary-text-color, #182231);
+      box-shadow: 0 16px 56px #0004; font: 16px/1.45 var(--mdc-typography-font-family, system-ui); }
+    dialog::backdrop { background: rgb(8 16 28 / 56%); }
+    dialog section { padding: 22px; }
+    dialog h2 { font-size: 21px; margin: 0; }
+    dialog p { margin: 8px 0 22px; color: var(--secondary-text-color, #526275); }
+    dialog footer { display: flex; gap: 12px; }
+    dialog button { border: 0; border-radius: 10px; font: inherit; font-weight: 600; cursor: pointer;
+      min-height: 48px; padding: 8px; flex: 1; background: #80808022; color: inherit; touch-action: manipulation; }
+    dialog button:focus-visible { outline: 2px solid var(--primary-color, #2876cc); outline-offset: 3px; }
+    dialog .send { flex: 1.5; background: #ad3028; color: white; }
+    dialog .send:disabled { opacity: .55; cursor: default; }
   `;
 
   static getStubConfig() { return {}; }
@@ -48,6 +68,7 @@ export class TeslaViewCard extends LitElement {
   private config!: CardConfig;
   private entities: Partial<Record<ChannelId, string>> = {};
   private pending: Partial<Record<ChannelId, Pending>> = {};
+  private dialogPress: EventTarget | null = null;
   private state: Partial<VehicleState> = {};
   private message = '';
   private error = '';
@@ -68,6 +89,7 @@ export class TeslaViewCard extends LitElement {
   private probe?: THREE.LightProbe;
   private vehicle?: Vehicle;
   private factory?: MaterialFactory;
+  private studio?: StudioScene;
   private hotspots?: ReturnType<typeof createHotspots>;
   private clock = new THREE.Clock();
   private wakeUntil = 0; private looping = false; private visible = true; private interacting = false;
@@ -77,10 +99,13 @@ export class TeslaViewCard extends LitElement {
   // ---------- Lovelace API ----------
   setConfig(config: CardConfig) {
     if (!config) throw new Error('Invalid configuration');
+    this.dismissConfirmation();
     const prev = this.config;
     this.config = { ...DEFAULTS, ...config } as CardConfig;
     if (!prev || LOAD_KEYS.some(k => (prev as any)[k] !== (this.config as any)[k])) this.loadVehicle();
     else if (prev.camera !== this.config.camera) { this.firstSync = true; this.applyPreset(); }
+    this.updateStudio();
+    this.applyTheme();
     if (this._hass) this.resolve();
     this.requestUpdate();
   }
@@ -102,7 +127,20 @@ export class TeslaViewCard extends LitElement {
           <a href="https://github.com/koenhendriks/tesla-view-extractor" target="_blank" rel="noopener">tesla-view-extractor</a> and upload it under
           <a href="/config/integrations/integration/tesla_view">Settings → Devices &amp; services → Tesla View → Configure</a>.</span>
         <span class="sub"><a href=${DOCS_PACK_URL} target="_blank" rel="noopener">How it works</a></span></div>` : ''}
-      <div class="msg ${this.error ? 'err' : ''}">${this.error || this.message}</div></div></ha-card>`;
+      <div class="msg ${this.error ? 'err' : ''}">${this.error || this.message}</div></div>
+      <dialog role="alertdialog" aria-labelledby="question" aria-describedby="consequence"
+        @pointerdown=${(ev: PointerEvent) => { this.dialogPress = ev.target; }}
+        @pointercancel=${() => { this.dialogPress = null; }}
+        @click=${this.onDialogClick}>
+        <section>
+          <h2 id="question"></h2>
+          <p id="consequence"></p>
+          <footer>
+            <button type="button" autofocus>Cancel</button>
+            <button type="button" class="send" disabled></button>
+          </footer>
+        </section>
+      </dialog></ha-card>`;
   }
 
   // ---------- lifecycle ----------
@@ -122,8 +160,8 @@ export class TeslaViewCard extends LitElement {
     this.applyTheme(); this.resize();
     if (this.config && !this.vehicle) this.loadVehicle();
   }
-  disconnectedCallback() { super.disconnectedCallback(); this.ro?.disconnect(); this.io?.disconnect(); }
-  connectedCallback() { super.connectedCallback(); if (this.renderer) { this.ro?.observe(this.renderRoot.querySelector('.wrap')!); this.io?.observe(this); this.wake(200); } }
+  disconnectedCallback() { this.dismissConfirmation(); super.disconnectedCallback(); this.ro?.disconnect(); this.io?.disconnect(); this.studio?.dispose(); this.studio = undefined; }
+  connectedCallback() { super.connectedCallback(); this.updateStudio(); if (this.renderer) { this.ro?.observe(this.renderRoot.querySelector('.wrap')!); this.io?.observe(this); this.wake(200); } }
   protected updated(_: PropertyValues) { this.resize(); }
 
   private resize() {
@@ -142,7 +180,9 @@ export class TeslaViewCard extends LitElement {
   private placeCamera() {
     if (this.config?.camera === 'free' && this.controls && this.camera.position.lengthSq() > 0.01 && !this.firstSync) return;
     const p = this.preset(); if (!p) return;
-    const e = new THREE.Euler(...(p.camera.pivot_deg.map(THREE.MathUtils.degToRad) as [number, number, number]), 'YXZ');
+    // User-facing three-quarter view; retain the pack's framing and lighting.
+    const pivot = this.config?.camera === 'front_right' ? [70, 142, 0] : p.camera.pivot_deg;
+    const e = new THREE.Euler(...(pivot.map(THREE.MathUtils.degToRad) as [number, number, number]), 'YXZ');
     const target = new THREE.Vector3().fromArray(p.camera.target || [0, 0.6, 0]);
     const offset = new THREE.Vector3().fromArray(p.camera.offset).multiplyScalar(CAMERA_FIT * Math.max(1, 1.5 / this.camera.aspect));   // narrow cards: back off so the car fits
     this.camera.position.copy(offset).applyEuler(e).add(target);
@@ -160,7 +200,17 @@ export class TeslaViewCard extends LitElement {
     const t = this.config?.theme || 'auto';
     const dark = t === 'dark' ? true : t === 'light' ? false : (this._hass?.themes?.darkMode ?? true);
     const bg = this.manifest?.environment?.bg || { dark: '#161718', light: '#F7F7F7' };
-    this.scene.background = new THREE.Color(dark ? bg.dark : bg.light); this.wake(50);
+    this.scene.background = new THREE.Color(dark ? bg.dark : bg.light);
+    const clamp = (value: number | undefined, fallback: number, max: number) => Number.isFinite(value) ? THREE.MathUtils.clamp(value!, 0, max) : fallback;
+    this.studio?.update(this.scene.background, dark, clamp(this.config?.studio_reflection, 0.25, 1), clamp(this.config?.studio_light, 1, 3));
+    this.wake(50);
+  }
+  private updateStudio() {
+    if (this.config?.scene === 'studio' && this.vehicle && this.isConnected) {
+      if (!this.studio) { this.studio = new StudioScene(this.vehicle.root, this.vehicle.markers.frunk || this.vehicle.markers.lights); this.scene.add(this.studio.root); }
+    } else { this.studio?.dispose(); this.studio = undefined; }
+    if (this.controls) this.controls.maxPolarAngle = this.studio ? Math.PI / 2 - 0.02 : Math.PI / 2 + 0.05;
+    this.applyTheme();
   }
   private async setupEnvironment(env: PackEnvironment, base: string) {
     if (!this.renderer || !env.panorama || this.envBase === base) return;
@@ -192,16 +242,18 @@ export class TeslaViewCard extends LitElement {
       const gamma = (manifest.environment?.renderer || 'gles2_gamma') === 'gles2_gamma';
       const { paint } = resolvePaint(manifest, this.config.paint);
       const textures = new TextureCache(gamma, base);
-      const factory = new MaterialFactory(textures, paint, gamma, 1.0);
+      const factory = new MaterialFactory(textures, paint, gamma, 1.0, this.config.wrap_url);
       const v = await Vehicle.load({
         manifest, modelId: pick.id, base, factory, performance: this.config.trim === 'performance', rhd: !!this.config.rhd,
         plate: this.config.plate, seats7: this.config.seats === 7, wheels: this.config.wheels, cable: this.config.cable,
       });
       if (token !== this.loadToken) return;                        // superseded by a newer config
+      this.studio?.dispose(); this.studio = undefined;
       if (this.vehicle) { this.scene.remove(this.vehicle.root); this.vehicle.dispose(); this.factory?.dispose(); }
       this.hotspots?.dispose();
       this.manifest = manifest; this.base = base;
       this.vehicle = v; this.factory = factory; this.scene.add(v.root);
+      this.updateStudio();
       this.firstSync = true; this.applyTheme(); this.applyPreset();
       if (this.config.hotspots !== false) this.buildHotspots();
       this.message = '';
@@ -265,15 +317,74 @@ export class TeslaViewCard extends LitElement {
     const v = this.vehicle; if (!v) return;
     for (const ch of ['frunk', 'trunk', 'charge_port', 'door_fl', 'door_fr', 'door_rl', 'door_rr', 'window_fl', 'window_fr', 'window_rl', 'window_rr'] as const)
       if (s[ch] !== undefined) v.setClosure(ch, !!s[ch], animate);
+    // Pack animation time 0 is extended; the endpoint is folded. Unknown lock state is left alone.
+    if (s.lock !== undefined) v.setClosure('mirrors_fold', this.config.fold_mirrors_on_lock !== false && s.lock, animate);
     v.setLights({ drl: !!s.drl, headlights: !!s.headlights });
     if (s.charge_cable !== undefined) { v.setCable(!!s.charge_cable, s.charging || 'unknown'); if (s.charge_cable) v.setClosure('charge_port', true, animate); }   // a plugged cable implies an open port
     this.wake(1500);
   }
 
-  private async command(channel: ChannelId, actionKey: string, optimistic: any) {
+  private dismissConfirmation() {
+    const dialog = this.renderRoot?.querySelector('dialog');
+    if (dialog?.open) dialog.close('cancel');
+  }
+
+  private onDialogClick(ev: MouseEvent) {
+    // Touch can synthesize a click over the dialog after the hotspot's pointerup.
+    // Require a fresh press on the same control, except for keyboard / assistive activation.
+    const pressed = this.dialogPress;
+    this.dialogPress = null;
+    ev.stopPropagation();
+    const dialog = ev.currentTarget as HTMLDialogElement;
+    if (ev.detail !== 0 && pressed !== ev.target) {
+      ev.preventDefault();
+      dialog.querySelector<HTMLButtonElement>('[autofocus]')!.focus({ preventScroll: true });
+      return;
+    }
+    if (ev.target === dialog) dialog.close('cancel');
+    else if (ev.target instanceof HTMLButtonElement && !ev.target.disabled) {
+      dialog.close(ev.target.classList.contains('send') ? 'send' : 'cancel');
+    }
+  }
+
+  private async confirmCommand(key: keyof typeof COMMAND_LABELS): Promise<boolean> {
+    const dialog = this.renderRoot.querySelector('dialog');
+    if (!dialog?.showModal || !this.isConnected || dialog.open || dialog.onclose) return false;
+    const send = dialog.querySelector<HTMLButtonElement>('.send')!;
+    const label = COMMAND_LABELS[key];
+    dialog.querySelector('h2')!.textContent = label + '?';
+    dialog.querySelector('p')!.textContent = key === 'frunk_open'
+      ? 'You’ll need to close the frunk by hand.'
+      : 'This sends a command to your car immediately.';
+    send.textContent = label;
+    send.disabled = true;
+    this.dialogPress = null;
+    dialog.returnValue = 'cancel';
+    dialog.showModal();
+    // Ignore the tail of a double-click or a synthesized tap on the newly opened dialog.
+    const timer = setTimeout(() => { send.disabled = false; }, 350);
+    return new Promise(resolve => {
+      dialog.onclose = () => {
+        clearTimeout(timer);
+        dialog.onclose = null;
+        resolve(dialog.returnValue === 'send' && this.isConnected);
+      };
+    });
+  }
+
+  private async command(channel: ChannelId, actionKey: keyof typeof COMMAND_LABELS, optimistic: boolean) {
     const a = actionFor(actionKey, this.config, this.entities);
     if (!a) { this.toast(`No action configured for ${actionKey}`); return; }
-    const e = this.entities[channel] ? this._hass.states[this.entities[channel]!] : undefined;
+    const config = this.config, id = this.entities[channel];
+    const e = id ? this._hass.states[id] : undefined;
+    const before = this.effective()[channel];
+    if (!await this.confirmCommand(actionKey)) return;
+    const current = id ? this._hass.states[id] : undefined;
+    if (config !== this.config || id !== this.entities[channel] || e?.state !== current?.state ||
+        e?.last_changed !== current?.last_changed || before !== this.effective()[channel]) {
+      this.toast('Vehicle status changed. Please try again.');
+      return;
+    }
     if (channel === 'flash_lights') this.vehicle?.flashLights(1, () => this.wake(200));
     else { this.pending[channel] = { value: optimistic, since: e?.last_changed, until: Date.now() + 60_000 }; this.applyState(this.effective(), true); }
     try { await runAction(this._hass, a); }
@@ -296,6 +407,7 @@ export class TeslaViewCard extends LitElement {
     const dt = Math.min(this.clock.getDelta(), 0.1);
     const busy = this.vehicle?.update(dt) || false;
     this.controls?.update();
+    this.studio?.followCamera(this.camera);
     this.renderer.render(this.scene, this.camera);
     this.hotspots?.update();
     if (busy || this.interacting || this.hotspots?.anyHovered() || performance.now() < this.wakeUntil) requestAnimationFrame(this.frame);

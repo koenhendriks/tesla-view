@@ -5,6 +5,7 @@
 // diagonal, then horizontal) carries a label with the action for the current state; clicking performs the action.
 // Anchors whose side of the car faces away from the camera are hidden (facing test on the marker's outward normal).
 import * as THREE from 'three';
+import { TouchActivation } from './touch-activation';
 
 export interface HotspotItem {
   key: string;
@@ -39,7 +40,7 @@ export function createHotspots(o: HotspotOptions) {
   const svg = el('svg', { class: 'hotspots' });
   Object.assign(svg.style, { position: 'absolute', inset: '0', width: '100%', height: '100%', pointerEvents: 'none', overflow: 'visible' });
   svg.appendChild(el('style')).textContent = `
-    .hs-hit{pointer-events:auto;cursor:pointer;fill:transparent}
+    .hs-hit{pointer-events:auto;cursor:pointer;fill:transparent;touch-action:pan-y pinch-zoom}
     .hs-dot,.hs-leader,.hs-label{opacity:0;transition:opacity .12s ease}
     .hs-hover .hs-dot,.hs-hover .hs-leader,.hs-hover .hs-label{opacity:1}
     .hs-hidden{opacity:0;transition:opacity .12s ease}
@@ -49,6 +50,21 @@ export function createHotspots(o: HotspotOptions) {
   o.container.appendChild(svg);
 
   const setHover = (e: Entry, on: boolean) => { if (e.hovered === on) return; e.hovered = on; e.g.classList.toggle('hs-hover', on); o.onHoverChange?.(); };
+  const touch = new TouchActivation();
+  let armed: Entry | undefined, timer: ReturnType<typeof setTimeout>, lastTouch = -Infinity;
+  const clearTouch = () => {
+    touch.cancel(); clearTimeout(timer);
+    if (armed) setHover(armed, false);
+    armed = undefined;
+  };
+  const isTouch = (ev: PointerEvent) => ev.pointerType === 'touch' || ev.pointerType === 'pen';
+  const outsideDown = (ev: PointerEvent) => {
+    if (!isTouch(ev)) return;
+    lastTouch = performance.now();
+    if (!ev.isPrimary || !(ev.target as Element).classList?.contains('hs-hit')) clearTouch();
+  };
+  o.container.addEventListener('pointerdown', outsideDown, true);
+  window.addEventListener('scroll', clearTouch, true);
 
   const entries: Entry[] = o.items.map(it => {
     const g = el('g', { class: 'hs hs-hidden' });
@@ -61,11 +77,37 @@ export function createHotspots(o: HotspotOptions) {
     svg.appendChild(g);
     const e: Entry = { it, g, leader, label, hit, hovered: false, visible: false, sx: 0, sy: 0 };
     hit.addEventListener('pointerenter', () => setHover(e, true));
-    hit.addEventListener('pointerleave', () => setHover(e, false));
-    hit.addEventListener('pointerdown', ev => ev.stopPropagation());     // don't start an OrbitControls drag
+    hit.addEventListener('pointerleave', () => { if (armed !== e) setHover(e, false); });
+    hit.addEventListener('pointerdown', ev => {
+      ev.stopPropagation(); // don't start an OrbitControls drag
+      if (!isTouch(ev)) return;
+      lastTouch = performance.now();
+      if (!ev.isPrimary) { clearTouch(); return; }
+      if (armed && armed !== e) clearTouch();
+      if (!(it.enabled?.() ?? true)) { clearTouch(); return; }
+      touch.begin(ev.pointerId, it.key, it.label(), ev.clientX, ev.clientY, performance.now());
+    });
+    hit.addEventListener('pointermove', ev => {
+      if (isTouch(ev)) touch.move(ev.pointerId, ev.clientX, ev.clientY);
+    });
+    hit.addEventListener('pointercancel', clearTouch);
+    hit.addEventListener('pointerup', ev => {
+      if (!isTouch(ev)) return;
+      ev.stopPropagation(); lastTouch = performance.now();
+      if (!(it.enabled?.() ?? true)) { clearTouch(); return; }
+      const result = touch.end(ev.pointerId, it.label(), ev.clientX, ev.clientY, performance.now());
+      if (result === 'activate') { clearTouch(); it.onToggle(); }
+      else if (result === 'armed') {
+        armed = e; setHover(e, true); o.onHoverChange?.();
+        clearTimeout(timer); timer = setTimeout(clearTouch, TouchActivation.interval);
+      } else clearTouch();
+    });
     hit.addEventListener('click', (ev: PointerEvent) => {
-      ev.stopPropagation(); it.onToggle();
-      if (ev.pointerType === 'touch') { setHover(e, true); clearTimeout(e.t); e.t = setTimeout(() => setHover(e, false), 2000); }
+      ev.stopPropagation();
+      // Touch actions run on validated pointerup; ignore compatibility clicks, including Safari's MouseEvent.
+      if (isTouch(ev) || (ev.pointerType !== 'mouse' && performance.now() - lastTouch < 800)) return;
+      clearTouch();
+      if (it.enabled?.() ?? true) it.onToggle();
     });
     return e;
   });
@@ -93,13 +135,13 @@ export function createHotspots(o: HotspotOptions) {
       e.it.object.getWorldPosition(world);
       ndc.copy(world).project(o.camera);
       const show = (e.it.enabled?.() ?? true) && ndc.z < 1 && Math.abs(ndc.x) < 1.2 && Math.abs(ndc.y) < 1.2 && facesCamera(e);
-      if (show !== e.visible) { e.visible = show; e.g.classList.toggle('hs-hidden', !show); if (!show) setHover(e, false); }
+      if (show !== e.visible) { e.visible = show; e.g.classList.toggle('hs-hidden', !show); if (!show) { if (armed === e) clearTouch(); setHover(e, false); } }
       if (!show) continue;
       const x = (ndc.x + 1) / 2 * w, y = (1 - ndc.y) / 2 * h;
       e.sx = x; e.sy = y;
       e.g.setAttribute('transform', `translate(${x.toFixed(1)},${y.toFixed(1)})`);
       if (!e.hovered) continue;
-      const text = e.it.label();
+      const text = armed === e ? `Tap again: ${e.it.label()}` : e.it.label();
       if (e.label.textContent !== text) e.label.textContent = text;
       const half = ringRadius * Math.SQRT1_2;
       const width = (e.label.getComputedTextLength?.() || text.length * 7) + labelPadding;
@@ -115,6 +157,6 @@ export function createHotspots(o: HotspotOptions) {
     }
   }
   const anyHovered = () => entries.some(e => e.hovered);
-  function dispose() { svg.remove(); }
+  function dispose() { clearTouch(); window.removeEventListener('scroll', clearTouch, true); o.container.removeEventListener('pointerdown', outsideDown, true); svg.remove(); }
   return { update, dispose, entries, svg, anyHovered };
 }

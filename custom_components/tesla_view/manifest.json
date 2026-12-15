@@ -1,13 +1,21 @@
 {
   "domain": "tesla_view",
   "name": "Tesla View",
-  "codeowners": ["@koenhendriks"],
+  "codeowners": [
+    "@koenhendriks"
+  ],
   "config_flow": true,
-  "dependencies": ["file_upload", "frontend", "http", "lovelace", "repairs"],
+  "dependencies": [
+    "file_upload",
+    "frontend",
+    "http",
+    "lovelace",
+    "repairs"
+  ],
   "documentation": "https://github.com/koenhendriks/tesla-view",
   "integration_type": "service",
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/koenhendriks/tesla-view/issues",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.2.1"
 }
